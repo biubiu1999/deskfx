@@ -1,0 +1,112 @@
+//! 应用级共享状态。
+//!
+//! 配置在整个进程内共享一份（`Arc<Mutex<Config>>`），部件窗口、设置面板、
+//! 壁纸层、任务栏美化模块都通过它读写；这里也负责把配置落盘。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::config::{Config, TaskbarStyle};
+use crate::logger::log_error;
+use crate::widget::WidgetManager;
+
+static SHARED: OnceLock<Arc<Mutex<Config>>> = OnceLock::new();
+static PATH: OnceLock<PathBuf> = OnceLock::new();
+static HOOKS: OnceLock<Hooks> = OnceLock::new();
+/// 主线程持有的应用状态（裸指针，只在主线程访问）。
+static APP_STATE: AtomicIsize = AtomicIsize::new(0);
+/// 主消息窗口句柄，用于部件窗口把事件投递回主线程。
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// 应用状态：部件管理器。
+pub struct AppState {
+    pub manager: WidgetManager,
+}
+
+/// 转发到主线程动作的钩子。
+pub struct Hooks {
+    /// 打开设置面板
+    pub open_panel: Box<dyn Fn() + Send + Sync>,
+    /// 暂停 / 继续壁纸播放
+    pub toggle_pause: Box<dyn Fn() + Send + Sync>,
+    /// 重新加载壁纸
+    pub reload_wallpaper: Box<dyn Fn() + Send + Sync>,
+    /// 快捷切换任务栏风格
+    pub set_taskbar_style: Box<dyn Fn(TaskbarStyle) + Send + Sync>,
+    /// 退出应用
+    pub quit: Box<dyn Fn() + Send + Sync>,
+}
+
+/// 初始化共享配置，返回共享句柄。
+pub fn init_config(path: PathBuf, cfg: Config) -> Arc<Mutex<Config>> {
+    let shared = Arc::new(Mutex::new(cfg));
+    let _ = SHARED.set(shared.clone());
+    let _ = PATH.set(path);
+    shared
+}
+
+/// 取共享配置。
+#[allow(dead_code)]
+pub fn config() -> Option<Arc<Mutex<Config>>> {
+    SHARED.get().cloned()
+}
+
+/// 注册动作钩子。
+pub fn set_hooks(h: Hooks) {
+    let _ = HOOKS.set(h);
+}
+
+/// 取动作钩子。
+pub fn hooks() -> Option<&'static Hooks> {
+    HOOKS.get()
+}
+
+/// 把当前配置写到磁盘。
+pub fn save_config() {
+    let (Some(shared), Some(path)) = (SHARED.get(), PATH.get()) else {
+        return;
+    };
+    let cfg = match shared.lock() {
+        Ok(c) => c.clone(),
+        Err(_) => return,
+    };
+    if let Err(e) = cfg.save(path) {
+        log_error(&format!("保存配置失败: {e}"));
+    }
+}
+
+/// 登记应用状态指针。
+pub fn set_app_state(state: &mut AppState) {
+    APP_STATE.store(state as *mut AppState as isize, Ordering::Relaxed);
+}
+
+/// 取应用状态（仅主线程可调用）。
+pub fn app_state() -> Option<&'static mut AppState> {
+    let ptr = APP_STATE.load(Ordering::Relaxed) as *mut AppState;
+    if ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { &mut *ptr })
+    }
+}
+
+/// 配置变更后同步部件窗口。
+pub fn notify_config_changed() {
+    if let Some(state) = app_state() {
+        state.manager.sync();
+    }
+}
+
+/// 登记主消息窗口句柄。
+pub fn set_main_hwnd(hwnd: windows::Win32::Foundation::HWND) {
+    MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+}
+
+/// 主消息窗口句柄。
+pub fn main_hwnd() -> windows::Win32::Foundation::HWND {
+    windows::Win32::Foundation::HWND(MAIN_HWND.load(Ordering::Relaxed) as *mut std::ffi::c_void)
+}
+
+/// 部件请求主线程处理事件时使用的消息。
+pub const WM_PUMP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
