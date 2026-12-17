@@ -19,48 +19,6 @@
 
 ---
 
-## 迁移到新目录
-
-当前项目源码独立位于 `deskfx/` 目录内，代码本身**不包含任何对当前目录的硬编码路径**，可直接迁移到任意目录（例如 `D:\Projects\deskfx`）。
-
-### 1. 需要带走的文件
-
-```text
-deskfx/
-├── .git/          # 可选：如需保留 Git 提交历史则一起复制
-├── .gitignore
-├── Cargo.toml
-├── Cargo.lock
-├── README.md
-└── src/
-```
-
-### 2. 不需要带走的内容
-
-- 上级目录的 `.workbuddy/`（WorkBuddy 工具自身目录，与项目无关）
-- `deskfx/target/`（编译产物与缓存，体积较大且包含旧路径信息，迁移后重新编译即可）
-
-### 3. 一键复制示例（PowerShell）
-
-假设目标目录为 `D:\Projects\deskfx`：
-
-```powershell
-# 1. 复制源码与配置（排除 target 目录；如不需要旧 git 历史可再加 /XD .git）
-robocopy "D:\WorkBuddy\section\2026-12-17-11-10-41\deskfx" "D:\Projects\deskfx" /E /XD target
-
-# 2. 进入新目录并重新编译
-cd D:\Projects\deskfx
-cargo build --release
-```
-
-### 4. 迁移后的注意事项
-
-- **用户配置与日志无需手动迁移**：运行时数据存放在 `%APPDATA%\DeskFX\`，与源码目录解耦，迁移后会自动沿用原有壁纸、任务栏和小部件配置。
-- **开机自启路径更新**：若此前勾选过「开机自动启动」，注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `DeskFX` 仍指向旧目录的 `deskfx.exe`。迁移并运行新路径的 `deskfx.exe` 后，打开设置面板点击一次「应用并保存」即可刷新为新路径。
-- **动态壁纸文件路径**：配置文件中记录的是壁纸视频/图片的绝对路径；只要壁纸素材文件本身未移动，无需重新选择。
-
----
-
 ## 环境要求与编译运行
 
 ### 环境要求
