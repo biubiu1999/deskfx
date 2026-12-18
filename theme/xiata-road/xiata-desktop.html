@@ -13,6 +13,7 @@
     object-fit: cover;
     z-index: 0;
   }
+  #gl { position: fixed; inset: 0; z-index: 0; display: none; }
   #fx { position: fixed; inset: 0; z-index: 1; display: block; }
   #vignette {
     position: fixed; inset: 0; z-index: 2; pointer-events: none;
@@ -22,13 +23,24 @@
 </head>
 <body>
   <img id="bg" src="assets/bg.jpg" alt="夏塔古道">
+  <canvas id="gl"></canvas>
   <canvas id="fx"></canvas>
   <div id="vignette"></div>
 
 <script>
 (() => {
+  // ─────────────────────────────────────────────────────────────
+  // 水面涟漪：WebGL 折射。把壁纸当作水面，按波高场做径向位移，
+  // 树影会被波纹推着起伏，再叠波峰高光 / 波谷压暗。
+  // WebGL 不可用时退回 canvas2d 版本。
+  // ─────────────────────────────────────────────────────────────
+  const MAX_RIPPLES = 12;
+
+  const glCanvas = document.getElementById('gl');
   const canvas = document.getElementById('fx');
   const ctx = canvas.getContext('2d');
+  const bg = document.getElementById('bg');
+
   let W = 0, H = 0;
   const DPR = Math.min(window.devicePixelRatio || 1, 2);
 
@@ -42,16 +54,234 @@
   const mouse = { x: -9999, y: -9999, active: false };
   let needles = [], dust = [], trail = [], ripples = [], followers = [];
 
-  let traveled = 0, lastMove = 0, lastRipple = 0;
+  let traveled = 0, lastMove = 0, lastRipple = 0, lastFrame = 0;
 
   const rand = (a, b) => a + Math.random() * (b - a);
   const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
+  // ── WebGL 水面 ───────────────────────────────────────────────
+  let gl = null, prog = null, tex = null, uLoc = null, glReady = false;
+  let mapRect = [0, 0, 1, 1];
+
+  const VERT = `
+    attribute vec2 aPos;
+    void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+  `;
+
+  const FRAG = `
+    precision highp float;
+
+    uniform sampler2D uTex;
+    uniform vec2  uRes;
+    uniform vec4  uMap;          // dx, dy, dw, dh  (cover 之后的绘制矩形)
+    uniform vec4  uRip[12];      // x, y, front(px), amp
+    uniform float uActive;
+    uniform float uTime;
+
+    const float WL  = 13.0;              // 波长(px)：相邻波峰间距
+    const float K   = 6.2831853 / WL;
+    const float DISP = 12.0;             // 折射位移强度(px)
+
+    vec3 sampleBG(vec2 q) {
+      vec2 uv = (q - uMap.xy) / uMap.zw;
+      return texture2D(uTex, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+    }
+
+    void main() {
+      // gl_FragCoord 原点在左下，换算成左上为原点的像素坐标
+      vec2 q = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+
+      if (uActive < 0.5) {
+        gl_FragColor = vec4(sampleBG(q), 1.0);
+        return;
+      }
+
+      float h = 0.0;       // 波高
+      vec2  grad = vec2(0.0);
+      float wet = 0.0;     // 该像素的波纹总幅度，用来控制高光与色调
+      float rim = 0.0;     // 波前亮脊强度
+
+      for (int i = 0; i < 12; i++) {
+        vec4 r = uRip[i];
+        if (r.w > 0.0) {
+          vec2 dp = q - r.xy;
+          float d = length(dp);
+          if (d < r.z + 30.0) {
+            vec2 dir = dp / max(d, 0.0001);
+            float ang = atan(dp.y, dp.x);
+            // 每个涟漪给波前加一点不规则的起伏，避免画成完美的圆
+            float seed = fract((r.x * 0.013) + (r.y * 0.021)) * 6.2831853;
+            float wob = 2.6 * sin(ang * 3.0 + seed) + 1.3 * sin(ang * 5.0 - seed * 1.7);
+            float dd = d + wob;
+
+            // 波只存在于波前之内：波前外侧为静水，中心也自然压平
+            float inside = smoothstep(r.z + 8.0, r.z - 13.0, dd) * smoothstep(2.0, 28.0, d);
+            float amp = r.w * inside;
+            // 能量集中在波前：越靠内侧的旧波越平，水面很快回到静水
+            amp *= exp(-max(0.0, r.z - dd) / 26.0);
+
+            float ph = K * (dd - r.z);
+            h += amp * sin(ph);
+            grad += dir * cos(ph) * amp;
+            wet += amp;
+
+            // 波前那一道亮脊：水面最陡的地方反光最强
+            float crest = exp(-pow((d - r.z) / 10.0, 2.0)) * r.w;
+            h += crest * 0.55;
+            wet += crest * 0.5;
+            rim += crest * (0.35 + 0.65 * pow(max(cos(ang - 0.9), 0.0), 2.0));
+
+            // 波前推过去之后水面还在慢慢晃：一层波长更长的余波，
+            // 让整片水面持续起伏，而不是环一过就变回死水
+            float resid = exp(-max(0.0, r.z - dd) / 70.0) * smoothstep(r.z + 6.0, r.z - 30.0, dd);
+            float ph2 = dd * 0.22 - uTime * 2.4 + seed;
+            h += resid * r.w * 0.42 * sin(ph2);
+            grad += dir * cos(ph2) * resid * r.w * 0.10;
+            wet += resid * r.w * 0.25;
+          }
+        }
+      }
+
+      if (wet < 0.001) {
+        gl_FragColor = vec4(sampleBG(q), 1.0);
+        return;
+      }
+
+      vec2 off = grad * DISP;
+
+      // 轻微色散：红光偏移多一点，像真实水面的虹彩边缘
+      vec3 col;
+      col.r = sampleBG(q + off * 1.06).r;
+      col.g = sampleBG(q + off).g;
+      col.b = sampleBG(q + off * 0.94).b;
+
+      // 波峰提亮、波谷压暗
+      col *= 1.0 + clamp(h, -1.2, 1.2) * 0.16;
+
+      // 由坡度求法线，算一点日光高光（光源在左上方的树隙里）
+      vec3 N = normalize(vec3(-off * 0.28, 1.0));
+      vec3 L = normalize(vec3(-0.42, -0.58, 0.70));
+      float spec = pow(max(dot(N, L), 0.0), 22.0);
+      col += vec3(1.0, 0.92, 0.76) * spec * 0.75 * clamp(wet, 0.0, 1.0);
+
+      // 迎着光那一侧的水脊泛起一层暖白
+      col += vec3(1.0, 0.95, 0.83) * clamp(rim, 0.0, 1.0) * 0.22;
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `;
+
+  function compile(g, type, src) {
+    const s = g.createShader(type);
+    g.shaderSource(s, src);
+    g.compileShader(s);
+    if (!g.getShaderParameter(s, g.COMPILE_STATUS)) {
+      console.warn('shader error:', g.getShaderInfoLog(s));
+      return null;
+    }
+    return s;
+  }
+
+  function initGL() {
+    gl = glCanvas.getContext('webgl', {
+      alpha: false, antialias: false, depth: false, stencil: false,
+      premultipliedAlpha: false, powerPreference: 'high-performance',
+    }) || glCanvas.getContext('experimental-webgl');
+    if (!gl) return false;
+
+    const vs = compile(gl, gl.VERTEX_SHADER, VERT);
+    const fs = compile(gl, gl.FRAGMENT_SHADER, FRAG);
+    if (!vs || !fs) return false;
+
+    prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.warn('link error:', gl.getProgramInfoLog(prog));
+      return false;
+    }
+    gl.useProgram(prog);
+
+    // 全屏三角形带
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const aPos = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, bg);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    uLoc = {
+      tex: gl.getUniformLocation(prog, 'uTex'),
+      res: gl.getUniformLocation(prog, 'uRes'),
+      map: gl.getUniformLocation(prog, 'uMap'),
+      rip: gl.getUniformLocation(prog, 'uRip[0]'),
+      time: gl.getUniformLocation(prog, 'uTime'),
+      active: gl.getUniformLocation(prog, 'uActive'),
+    };
+    gl.uniform1i(uLoc.tex, 0);
+    gl.activeTexture(gl.TEXTURE0);
+
+    glReady = true;
+    glCanvas.style.display = 'block';
+    bg.style.display = 'none';       // GL 已经接手背景
+    sizeGL();
+    return true;
+  }
+
+  // cover 布局：算出图片铺满画布之后的绘制矩形，交给 shader 采样
+  function sizeGL() {
+    if (!gl) return;
+    glCanvas.width = W;
+    glCanvas.height = H;
+    const texW = bg.naturalWidth || 1920, texH = bg.naturalHeight || 1080;
+    const s = Math.max(W / texW, H / texH);
+    const dw = texW * s, dh = texH * s;
+    mapRect = [(W - dw) / 2, (H - dh) / 2, dw, dh];
+    gl.viewport(0, 0, W, H);
+  }
+
+  function drawWater() {
+    if (!glReady) return;
+    const arr = new Float32Array(MAX_RIPPLES * 4);
+    let active = 0;
+    for (let i = 0; i < ripples.length && i < MAX_RIPPLES; i++) {
+      const rp = ripples[i];
+      const ease = 1 - Math.pow(1 - rp.t, 3);          // 先快后慢地铺开
+      const front = 3 + rp.maxR * ease;
+      // 起振时快速拔高，之后随能量扩散衰减
+      const ramp = Math.min(1, rp.t / 0.12);
+      const amp = rp.amp * ramp * Math.pow(1 - rp.t, 1.5);
+      arr[i * 4] = rp.x;
+      arr[i * 4 + 1] = rp.y;
+      arr[i * 4 + 2] = front;
+      arr[i * 4 + 3] = amp > 0.002 ? amp : 0;
+      if (amp > 0.002) active = 1;
+    }
+    gl.uniform2f(uLoc.res, W, H);
+    gl.uniform4f(uLoc.map, mapRect[0], mapRect[1], mapRect[2], mapRect[3]);
+    gl.uniform4fv(uLoc.rip, arr);
+    gl.uniform1f(uLoc.active, active);
+    gl.uniform1f(uLoc.time, performance.now() / 1000);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  // ── 环境粒子（画在 2D 画布上，叠在水面之上） ────────────────
   function resize() {
     W = window.innerWidth; H = window.innerHeight;
     canvas.width = W * DPR; canvas.height = H * DPR;
     canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    sizeGL();
     initAmbient();
     followers = [
       { x: W / 2, y: H / 2, ease: 0.06, phase: 0,    color: GOLD, r: 2.6 },
@@ -88,13 +318,32 @@
     trail.push({ x, y, life: 1 });
     if (trail.length > 40) trail.shift();
   }
+
+  // 一滴水落进水面：半径约为旧版的一半
   function addRipple(x, y, now) {
-    ripples.push({ x, y, r: 6, life: 1, maxR: rand(70, 110) });
+    ripples.push({
+      x, y,
+      t: 0,                          // 0 → 1 走完整个生命周期
+      dur: rand(1.6, 2.2),           // 秒
+      maxR: rand(34, 52),            // 旧版 70–110，这里取一半
+      amp: rand(0.85, 1.25),         // 波幅（折射强度）
+    });
+    if (ripples.length > MAX_RIPPLES) ripples.shift();
     lastRipple = now;
   }
 
   function step(now) {
     const t = now / 1000;
+    const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0.016;
+    lastFrame = now;
+
+    // 推进涟漪
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      ripples[i].t += dt / ripples[i].dur;
+      if (ripples[i].t >= 1) ripples.splice(i, 1);
+    }
+    drawWater();
+
     ctx.clearRect(0, 0, W, H);
 
     // 飘落松针
@@ -154,19 +403,25 @@
       trail = trail.filter(p => p.life > 0);
     }
 
-    // 涟漪
-    for (let i = ripples.length - 1; i >= 0; i--) {
-      const r = ripples[i];
-      r.r += 1.3; r.life -= 0.016;
-      if (r.life <= 0 || r.r > r.maxR) { ripples.splice(i, 1); continue; }
-      ctx.beginPath();
-      ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
-      ctx.lineWidth = 1.4;
-      ctx.strokeStyle = rgba(WARM, r.life * 0.22);
-      ctx.stroke();
+    // 无 WebGL 时的兜底：同心波前（简版）
+    if (!glReady) {
+      for (const rp of ripples) {
+        const ease = 1 - Math.pow(1 - rp.t, 3);
+        const front = 3 + rp.maxR * ease;
+        const fade = Math.pow(1 - rp.t, 1.7);
+        for (let k = 0; k < 3; k++) {
+          const radius = front - k * 8.5;
+          if (radius <= 1.5) continue;
+          ctx.beginPath();
+          ctx.arc(rp.x, rp.y, radius, 0, Math.PI * 2);
+          ctx.lineWidth = (1.9 - k * 0.5) * (0.6 + 0.6 * fade);
+          ctx.strokeStyle = rgba(k === 0 ? WARM : GOLD, fade * (0.42 - k * 0.12));
+          ctx.stroke();
+        }
+      }
     }
 
-    // 跟随光茧：三只滞后微光环绕鼠标
+    // 跟随光茧
     for (const f of followers) {
       const tx = mouse.active ? mouse.x : f.x;
       const ty = mouse.active ? mouse.y : f.y;
@@ -207,8 +462,20 @@
   }, { passive: true });
 
   window.addEventListener('resize', resize);
-  resize();
-  requestAnimationFrame(step);
+
+  // 背景图解码完成后才能上传纹理
+  function boot() {
+    resize();
+    try { initGL(); } catch (e) { console.warn('WebGL init failed:', e); glReady = false; }
+    if (!glReady) {
+      glCanvas.style.display = 'none';
+      bg.style.display = 'block';
+    }
+    requestAnimationFrame(step);
+  }
+
+  if (bg.complete && bg.naturalWidth) boot();
+  else bg.addEventListener('load', boot, { once: true });
 })();
 </script>
 </body>

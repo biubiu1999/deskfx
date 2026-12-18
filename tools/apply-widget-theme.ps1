@@ -12,6 +12,9 @@
     由于分组框只是原生桌面图标的"外框"，DeskFX 重启时会把各框内的图标重新排布进去，
     所以执行后需要重启 DeskFX 才能看到图标归位。
 
+    脚本会先结束正在运行的 DeskFX，写完配置再自动拉起，因为程序只在启动时读取一次配置，
+    运行期间还会用内存副本回写，直接在运行中改文件不会生效。
+
 .PARAMETER Mode
     dark（冷调石墨）或 light（纸白靛蓝）。
 
@@ -21,8 +24,8 @@
 .PARAMETER ConfigPath
     配置文件路径，默认 %APPDATA%\DeskFX\config.json。
 
-.PARAMETER Force
-    DeskFX 正在运行时仍强制写入（不推荐：退出时可能被内存中的配置覆盖）。
+.PARAMETER NoRestart
+    只写配置，不重启 DeskFX（此时需自行先退出程序再执行）。
 
 .EXAMPLE
     pwsh -File tools\apply-widget-theme.ps1 -Mode dark -Layout
@@ -33,7 +36,7 @@ param(
     [string]$Mode = 'dark',
     [switch]$Layout,
     [string]$ConfigPath = (Join-Path $env:APPDATA 'DeskFX\config.json'),
-    [switch]$Force
+    [switch]$NoRestart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,11 +63,25 @@ if (-not (Test-Path -LiteralPath $ConfigPath)) {
     throw "找不到配置文件：$ConfigPath（先运行一次 DeskFX 生成配置）"
 }
 
-if (-not $Force) {
-    $running = Get-Process -Name deskfx -ErrorAction SilentlyContinue
-    if ($running) {
-        throw "DeskFX 正在运行（PID $($running.Id -join ',')）。请在托盘退出 DeskFX 后重试；确定要直接写入可加 -Force。"
+# DeskFX 只在启动时读一次配置，运行期间还会用内存副本回写整份 config.json，
+# 所以必须先退出进程再写入，写完再拉起来，否则改动会被覆盖或在屏幕上不生效。
+$deskfx = Get-Process -Name deskfx -ErrorAction SilentlyContinue | Select-Object -First 1
+$deskfxExe = $null
+if ($deskfx) {
+    $deskfxExe = $deskfx.Path
+    if ($NoRestart) {
+        throw "DeskFX 正在运行（PID $($deskfx.Id)），且指定了 -NoRestart。请先在托盘退出 DeskFX 再执行。"
     }
+    Write-Host "正在退出 DeskFX（PID $($deskfx.Id)）..."
+    $deskfx | Stop-Process -Force
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline -and (Get-Process -Name deskfx -ErrorAction SilentlyContinue)) {
+        Start-Sleep -Milliseconds 200
+    }
+    if (Get-Process -Name deskfx -ErrorAction SilentlyContinue) {
+        throw "DeskFX 未能退出，请手动结束进程后重试。"
+    }
+    Start-Sleep -Milliseconds 400
 }
 
 $pal = $palettes[$Mode]
@@ -111,4 +128,10 @@ if ($Layout) {
         Write-Host "注意：有分组框标题与预设不一致被跳过，可在设置面板里改名后重跑。"
     }
 }
-Write-Host "重启 DeskFX 后生效。"
+
+if ($deskfxExe -and -not $NoRestart -and (Test-Path -LiteralPath $deskfxExe)) {
+    Start-Process -FilePath $deskfxExe -WorkingDirectory (Split-Path -Parent $deskfxExe)
+    Write-Host "已重新启动 DeskFX：$deskfxExe"
+} else {
+    Write-Host "请手动启动 DeskFX 使其读取新配置。"
+}

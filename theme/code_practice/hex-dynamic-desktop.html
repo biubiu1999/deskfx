@@ -38,7 +38,7 @@
 (() => {
   const canvas = document.getElementById('fx');
   const ctx = canvas.getContext('2d');
-  let W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 1.25);
+  let W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 2);
 
   // 与背景呼应的配色：青 / 青绿 / 蓝 / 蓝紫 / 紫 / 粉
   const PALETTE = [
@@ -154,17 +154,18 @@
       const alpha = Math.min(1, breath + h.glow * 0.8);
       const size = gridSize * h.scale * (1 + h.glow * 0.12);
 
+      // 辉光
+      if (h.glow > 0.05) {
+        ctx.shadowColor = rgba(h.color, h.glow * 0.9);
+        ctx.shadowBlur = 18 * h.glow;
+      } else {
+        ctx.shadowBlur = 0;
+      }
+
       // 填充
       hexPath(h.x, h.y, size);
       ctx.fillStyle = rgba(h.color, alpha * 0.35);
       ctx.fill();
-
-      // 轻量外柔光描边（替代高开销 shadowBlur，大幅降低 GPU 3D 与 DWM 占用）
-      if (h.glow > 0.15) {
-        ctx.lineWidth = 3.2 + h.glow * 2.4;
-        ctx.strokeStyle = rgba(h.color, h.glow * 0.28);
-        ctx.stroke();
-      }
 
       // 描边
       ctx.lineWidth = 1.2 + h.glow * 1.4;
@@ -177,6 +178,7 @@
         ctx.fillStyle = rgba([255, 255, 255], (h.glow - 0.3) * 0.25);
         ctx.fill();
       }
+      ctx.shadowBlur = 0;
     }
 
     // 轨迹粒子

@@ -121,7 +121,8 @@ pub fn draw_folder_frame(surface: &mut Surface, cfg: &WidgetConfig, icon_count: 
         0x00F8_FAFC
     };
     let main_border = (border_alpha << 24) | border_rgb;
-    let hdr_alpha = ((cfg.opacity.clamp(0.2, 1.0) * 130.0 + 135.0).round() as u32).clamp(175, 246);
+    // 标题栏比底板略实一点（+12），避免出现「标题栏近乎不透明、卡片却半透明」的断裂感。
+    let hdr_alpha = ((cfg.opacity.clamp(0.2, 1.0) * 255.0 + 12.0).round() as u32).clamp(175, 250);
     let (hdr_bg, hdr_text_col, hdr_sub_col, btn_bg, divider_col) = header_colors(cfg, hdr_alpha);
 
     if cfg.collapsed {
@@ -234,7 +235,9 @@ pub fn draw_folder_backdrop(surface: &mut Surface, cfg: &WidgetConfig) {
     if cfg.collapsed || w < 16.0 || h <= FOLDER_HEADER_H as f32 {
         return;
     }
-    let fill_alpha = ((cfg.opacity.clamp(0.15, 1.0) * 115.0 + 48.0).round() as u32).clamp(64, 172);
+    // 底板透明度只跟随 opacity，与普通卡片（opacity × 238）保持一致，
+    // 否则整卡的观感由壁纸主导，bg_color 换什么色都看不出来。
+    let fill_alpha = ((cfg.opacity.clamp(0.15, 1.0) * 240.0).round() as u32).clamp(64, 244);
     let bg_rgb = if cfg.bg_color != 0 {
         cfg.bg_color & 0x00FF_FFFF
     } else {
