@@ -574,8 +574,10 @@ impl WidgetWindow {
     }
 
     fn hit_test_resize(&self, cx: i32, cy: i32) -> Option<ResizeEdge> {
-        let resizable = (self.cfg.kind == WidgetKind::Folder && !self.cfg.collapsed)
-            || self.cfg.kind == WidgetKind::Dirs;
+        let resizable = matches!(
+            self.cfg.kind,
+            WidgetKind::Folder | WidgetKind::Dirs | WidgetKind::Todo
+        ) && !self.cfg.collapsed;
         if !resizable || self.cfg.locked {
             return None;
         }
@@ -619,7 +621,8 @@ impl WidgetWindow {
                     ResizeEdge::Left | ResizeEdge::Right => IDC_SIZEWE,
                     ResizeEdge::Top | ResizeEdge::Bottom => IDC_SIZENS,
                 }
-            } else if kinds::dirs_back_btn_hit(&self.cfg, &self.state, client.x, client.y)
+            } else if self.is_collapse_button(client.x, client.y)
+                || kinds::dirs_back_btn_hit(&self.cfg, &self.state, client.x, client.y)
                 || kinds::dirs_view_btn_hit(&self.cfg, client.x, client.y)
                 || kinds::dirs_open_btn_hit(&self.cfg, client.x, client.y)
                 || kinds::dirs_hit_test(&self.cfg, &self.state, client.x, client.y).is_some()
@@ -640,8 +643,10 @@ impl WidgetWindow {
     }
 
     fn is_collapse_button(&self, cx: i32, cy: i32) -> bool {
-        self.cfg.kind == WidgetKind::Folder
-            && cy >= 0
+        matches!(
+            self.cfg.kind,
+            WidgetKind::Folder | WidgetKind::Dirs | WidgetKind::Todo
+        ) && cy >= 0
             && cy <= kinds::FOLDER_HEADER_H
             && cx >= self.cfg.w - kinds::FOLDER_TOGGLE_W
             && cx <= self.cfg.w
@@ -655,51 +660,66 @@ impl WidgetWindow {
             WidgetKind::Dirs => {
                 cy >= 0
                     && cy <= kinds::DIRS_HEADER_H
+                    && !self.is_collapse_button(cx, cy)
                     && !kinds::dirs_back_btn_hit(&self.cfg, &self.state, cx, cy)
                     && !kinds::dirs_view_btn_hit(&self.cfg, cx, cy)
                     && !kinds::dirs_open_btn_hit(&self.cfg, cx, cy)
             }
-            WidgetKind::Note | WidgetKind::Todo => {
-                cy >= 0 && cy <= 36 && cx >= 0 && cx <= self.cfg.w
+            WidgetKind::Todo => {
+                cy >= 0 && cy <= kinds::FOLDER_HEADER_H && !self.is_collapse_button(cx, cy)
             }
+            WidgetKind::Note => cy >= 0 && cy <= 36 && cx >= 0 && cx <= self.cfg.w,
             _ => true,
         }
     }
 
-    /// 切换分组框的卷起 / 展开状态（卷起时将组内图标暂存至屏外，展开时召回并重排）。
+    /// 切换小工具的卷起 / 展开状态（分组框卷起时同时将组内图标暂存至屏外，展开时召回并重排）。
     fn toggle_collapse(&mut self) {
-        if self.cfg.kind != WidgetKind::Folder {
-            return;
+        match self.cfg.kind {
+            WidgetKind::Folder => {
+                if !self.cfg.collapsed {
+                    let fences = self.all_fence_rects();
+                    let (count, names) = desktop_icons::arrange_items_in_fence(
+                        self.index,
+                        &fences,
+                        kinds::FOLDER_HEADER_H,
+                    );
+                    if !names.is_empty() || count == 0 {
+                        self.cfg.items = names;
+                    }
+                    self.cfg.collapsed = true;
+                    desktop_icons::park_items_offscreen(&self.cfg.items);
+                    self.live_icon_count = self.cfg.items.len();
+                } else {
+                    self.cfg.collapsed = false;
+                    if !self.cfg.items.is_empty() {
+                        let _ = desktop_icons::recall_items_to_fence(
+                            &self.cfg.items,
+                            self.screen_rect(),
+                            kinds::FOLDER_HEADER_H,
+                        );
+                    }
+                    let fences = self.all_fence_rects();
+                    let (count, names) = desktop_icons::arrange_items_in_fence(
+                        self.index,
+                        &fences,
+                        kinds::FOLDER_HEADER_H,
+                    );
+                    self.live_icon_count = count;
+                    if !names.is_empty() || self.cfg.items.is_empty() {
+                        self.cfg.items = names;
+                    }
+                }
+                self.persist_self();
+                self.render();
+            }
+            WidgetKind::Dirs | WidgetKind::Todo => {
+                self.cfg.collapsed = !self.cfg.collapsed;
+                self.persist_self();
+                self.render();
+            }
+            _ => {}
         }
-        if !self.cfg.collapsed {
-            let fences = self.all_fence_rects();
-            let (count, names) =
-                desktop_icons::arrange_items_in_fence(self.index, &fences, kinds::FOLDER_HEADER_H);
-            if !names.is_empty() || count == 0 {
-                self.cfg.items = names;
-            }
-            self.cfg.collapsed = true;
-            desktop_icons::park_items_offscreen(&self.cfg.items);
-            self.live_icon_count = self.cfg.items.len();
-        } else {
-            self.cfg.collapsed = false;
-            if !self.cfg.items.is_empty() {
-                let _ = desktop_icons::recall_items_to_fence(
-                    &self.cfg.items,
-                    self.screen_rect(),
-                    kinds::FOLDER_HEADER_H,
-                );
-            }
-            let fences = self.all_fence_rects();
-            let (count, names) =
-                desktop_icons::arrange_items_in_fence(self.index, &fences, kinds::FOLDER_HEADER_H);
-            self.live_icon_count = count;
-            if !names.is_empty() || self.cfg.items.is_empty() {
-                self.cfg.items = names;
-            }
-        }
-        self.persist_self();
-        self.render();
     }
 
     fn begin_pointer(&mut self, lparam: LPARAM) {
@@ -1013,14 +1033,6 @@ impl WidgetWindow {
             self.render();
             return;
         }
-        if let Some(entry) = kinds::dirs_hit_test(&self.cfg, &self.state, cx, cy) {
-            if entry.is_dir {
-                kinds::dir_enter(&mut self.state, entry.path);
-                self.render();
-            } else {
-                open_folder_in_explorer(&entry.path);
-            }
-        }
     }
 
     fn on_mouse_wheel(&mut self, wparam: WPARAM) {
@@ -1054,16 +1066,23 @@ impl WidgetWindow {
         let cy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
         match self.cfg.kind {
             WidgetKind::Note => self.edit_note_dialog(),
-            WidgetKind::Todo if kinds::todo_hit_test(&self.cfg, cx, cy).is_none() => {
+            WidgetKind::Todo
+                if !self.is_collapse_button(cx, cy)
+                    && kinds::todo_hit_test(&self.cfg, cx, cy).is_none() =>
+            {
                 self.edit_todo_dialog();
             }
-            WidgetKind::Dirs
+            WidgetKind::Dirs => {
                 if cy <= kinds::DIRS_HEADER_H
+                    && !self.is_collapse_button(cx, cy)
                     && !kinds::dirs_back_btn_hit(&self.cfg, &self.state, cx, cy)
                     && !kinds::dirs_view_btn_hit(&self.cfg, cx, cy)
-                    && !kinds::dirs_open_btn_hit(&self.cfg, cx, cy) =>
-            {
-                self.pick_bound_dir_dialog();
+                    && !kinds::dirs_open_btn_hit(&self.cfg, cx, cy)
+                {
+                    self.pick_bound_dir_dialog();
+                } else if let Some(entry) = kinds::dirs_hit_test(&self.cfg, &self.state, cx, cy) {
+                    open_folder_in_explorer(&entry.path);
+                }
             }
             WidgetKind::Folder
                 if cy <= kinds::FOLDER_HEADER_H && !self.is_collapse_button(cx, cy) =>
@@ -1078,12 +1097,18 @@ impl WidgetWindow {
         match self.cfg.kind {
             WidgetKind::Note | WidgetKind::Dirs => {}
             WidgetKind::Folder => {
-                if self.drag.is_some() || self.cfg.collapsed || self.quick_hidden {
+                if self.drag.is_some() || self.quick_hidden {
                     return;
                 }
                 // 左键按下期间不干预，避免在用户拖拽桌面图标中途打断
                 let lbutton_down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
                 if lbutton_down {
+                    return;
+                }
+                if self.cfg.collapsed {
+                    if !self.cfg.items.is_empty() {
+                        desktop_icons::park_items_offscreen(&self.cfg.items);
+                    }
                     return;
                 }
                 let fences = self.all_fence_rects();
@@ -1264,6 +1289,7 @@ impl WidgetWindow {
                 WidgetKind::Todo => {
                     let t_edit = wide("编辑待办事项...");
                     let t_clear = wide("清除已完成项");
+                    let t_col = wide(if self.cfg.collapsed { "展开" } else { "卷起" });
                     let _ = AppendMenuW(menu, MF_STRING, CMD_TODO_EDIT, PCWSTR(t_edit.as_ptr()));
                     let _ = AppendMenuW(
                         menu,
@@ -1271,6 +1297,8 @@ impl WidgetWindow {
                         CMD_TODO_CLEAR_DONE,
                         PCWSTR(t_clear.as_ptr()),
                     );
+                    let _ =
+                        AppendMenuW(menu, MF_STRING, CMD_FOLDER_COLLAPSE, PCWSTR(t_col.as_ptr()));
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                 }
                 WidgetKind::Dirs => {
@@ -1278,6 +1306,7 @@ impl WidgetWindow {
                         DirViewMode::Grid => "切换为列表视图",
                         DirViewMode::List => "切换为图标视图",
                     });
+                    let t_col = wide(if self.cfg.collapsed { "展开" } else { "卷起" });
                     let t_pick = wide("选择文件夹...");
                     let t_open = wide("在资源管理器中打开");
                     let t_refresh = wide("刷新");
@@ -1287,6 +1316,8 @@ impl WidgetWindow {
                         CMD_DIRS_TOGGLE_VIEW,
                         PCWSTR(t_view.as_ptr()),
                     );
+                    let _ =
+                        AppendMenuW(menu, MF_STRING, CMD_FOLDER_COLLAPSE, PCWSTR(t_col.as_ptr()));
                     let _ = AppendMenuW(menu, MF_STRING, CMD_DIRS_PICK, PCWSTR(t_pick.as_ptr()));
                     let _ = AppendMenuW(menu, MF_STRING, CMD_DIRS_OPEN, PCWSTR(t_open.as_ptr()));
                     let _ =

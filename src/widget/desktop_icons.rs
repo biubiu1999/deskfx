@@ -452,6 +452,7 @@ pub fn arrange_items_in_fence(
 }
 
 /// 将指定解析名对应的桌面图标安全停靠到虚拟屏外（分组框卷起时隐藏组内图标）。
+/// 已停靠在屏外的图标不会重复移动，便于定时巡检在刷新桌面后仅把漏回桌面的图标拉回屏外。
 pub fn park_items_offscreen(names: &[String]) -> usize {
     if names.is_empty() {
         return 0;
@@ -464,7 +465,6 @@ pub fn park_items_offscreen(names: &[String]) -> usize {
     let (vx, vy, _, _) = crate::win::virtual_screen_rect_from_monitors(&monitors);
 
     unsafe {
-        disable_grid_locks(&fv);
         let Ok(folder) = fv.GetFolder::<IShellFolder>() else {
             return 0;
         };
@@ -480,6 +480,12 @@ pub fn park_items_offscreen(names: &[String]) -> usize {
             let owned = OwnedPidl(pidl);
             if let Some(name) = pidl_parsing_name(&folder, owned.0 as *const ITEMIDLIST) {
                 if targets.contains(name.as_str()) {
+                    if let Ok(mut sp) = fv.GetItemPosition(owned.0 as *const ITEMIDLIST) {
+                        let _ = ClientToScreen(listview, &mut sp);
+                        if sp.x < vx - 400 && sp.y < vy - 400 {
+                            continue;
+                        }
+                    }
                     matched.push(owned);
                 }
             }
@@ -487,6 +493,7 @@ pub fn park_items_offscreen(names: &[String]) -> usize {
         if matched.is_empty() {
             return 0;
         }
+        disable_grid_locks(&fv);
         let pidls: Vec<*const ITEMIDLIST> =
             matched.iter().map(|p| p.0 as *const ITEMIDLIST).collect();
         let mut pts = Vec::with_capacity(matched.len());

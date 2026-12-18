@@ -91,7 +91,11 @@ fn body_text_colors(cfg: &WidgetConfig) -> (u32, u32, u32, u32) {
 
 /// 计算部件当前的实际显示高度。
 pub fn effective_height(cfg: &WidgetConfig) -> i32 {
-    if cfg.kind == WidgetKind::Folder && cfg.collapsed {
+    if matches!(
+        cfg.kind,
+        WidgetKind::Folder | WidgetKind::Dirs | WidgetKind::Todo
+    ) && cfg.collapsed
+    {
         return FOLDER_HEADER_H;
     }
     cfg.h.max(FOLDER_HEADER_H)
@@ -286,7 +290,7 @@ pub fn draw(surface: &mut Surface, cfg: &WidgetConfig, state: &mut WidgetState) 
 
 /// 待办条目点击命中检测（返回被点击的条目索引）。
 pub fn todo_hit_test(cfg: &WidgetConfig, px: i32, py: i32) -> Option<usize> {
-    if cfg.kind != WidgetKind::Todo || px < 8 || px > cfg.w - 8 || py < 38 {
+    if cfg.kind != WidgetKind::Todo || cfg.collapsed || px < 8 || px > cfg.w - 8 || py < 38 {
         return None;
     }
     let row_h = 24;
@@ -772,26 +776,43 @@ fn ft_value(f: &FILETIME) -> u64 {
 
 fn draw_todo(surface: &mut Surface, cfg: &WidgetConfig) {
     let w = cfg.w as f32;
+    let h = effective_height(cfg) as f32;
     let accent = cfg.accent | 0xFF00_0000;
-    let (text_primary, _, text_muted, _) = body_text_colors(cfg);
+    let (text_primary, text_secondary, text_muted, soft_btn) = body_text_colors(cfg);
     let title = if cfg.title.trim().is_empty() {
         "待办事项"
     } else {
         cfg.title.as_str()
     };
 
-    let (hdr_text_col, hdr_muted_col, divider_col) = if cfg.header_color != 0 {
-        let (hdr_bg, tc, sc, _, dc) = header_colors(cfg, 236);
-        surface.fill_top_round_rect(0.75, 0.75, w - 1.5, 34.75, 7.0, hdr_bg);
-        (tc, sc, dc)
+    let (hdr_text_col, hdr_muted_col, btn_bg, divider_col) = if cfg.header_color != 0 {
+        let (hdr_bg, tc, sc, bb, dc) = header_colors(cfg, 236);
+        if cfg.collapsed {
+            surface.fill_round_rect(0.75, 0.75, w - 1.5, h - 1.5, 7.0, hdr_bg);
+        } else {
+            surface.fill_top_round_rect(
+                0.75,
+                0.75,
+                w - 1.5,
+                FOLDER_HEADER_H as f32 - 0.75,
+                7.0,
+                hdr_bg,
+            );
+        }
+        (tc, sc, bb, dc)
     } else {
-        (text_primary, text_muted, DIVIDER_LIGHT)
+        (text_primary, text_secondary, soft_btn, DIVIDER_LIGHT)
     };
     surface.fill_round_rect(14.0, 12.0, 4.0, 15.0, 2.0, accent);
+    let title_right_pad = if cfg.collapsed {
+        FOLDER_TOGGLE_W as f32 + 8.0
+    } else {
+        FOLDER_TOGGLE_W as f32 + 66.0
+    };
     surface.draw_text(
         24.0,
         10.0,
-        w - 94.0,
+        (w - 24.0 - title_right_pad).max(24.0),
         20.0,
         title,
         13.5,
@@ -801,20 +822,51 @@ fn draw_todo(surface: &mut Surface, cfg: &WidgetConfig) {
         Align::Center,
         hdr_text_col,
     );
+    if !cfg.collapsed {
+        surface.draw_text(
+            w - FOLDER_TOGGLE_W as f32 - 58.0,
+            10.0,
+            56.0,
+            20.0,
+            "双击编辑",
+            10.5,
+            false,
+            false,
+            Align::Far,
+            Align::Center,
+            hdr_muted_col,
+        );
+    }
+
+    // 右侧折叠 / 展开按钮
+    let btn_x = (w - FOLDER_TOGGLE_W as f32 + 2.0).max(26.0);
+    surface.fill_round_rect(btn_x, 8.0, 24.0, 22.0, 5.0, btn_bg);
     surface.draw_text(
-        w - 72.0,
-        10.0,
-        58.0,
-        20.0,
-        "双击编辑",
-        10.5,
+        btn_x,
+        7.0,
+        24.0,
+        23.0,
+        if cfg.collapsed { "▸" } else { "▾" },
+        12.0,
+        true,
         false,
-        false,
-        Align::Far,
+        Align::Center,
         Align::Center,
         hdr_muted_col,
     );
-    surface.draw_line(1.0, 35.5, w - 1.0, 35.5, 1.0, divider_col);
+
+    if cfg.collapsed {
+        return;
+    }
+
+    surface.draw_line(
+        1.0,
+        FOLDER_HEADER_H as f32,
+        w - 1.0,
+        FOLDER_HEADER_H as f32,
+        1.0,
+        divider_col,
+    );
 
     let row_h = 24.0;
     let max_rows = ((cfg.h - 46) / 24).max(0) as usize;
@@ -832,7 +884,7 @@ fn draw_todo(surface: &mut Surface, cfg: &WidgetConfig) {
         surface.draw_text(
             34.0,
             top,
-            w - 48.0,
+            (w - 48.0).max(16.0),
             row_h,
             item,
             13.5,
@@ -848,7 +900,7 @@ fn draw_todo(surface: &mut Surface, cfg: &WidgetConfig) {
         surface.draw_text(
             16.0,
             52.0,
-            w - 32.0,
+            (w - 32.0).max(16.0),
             24.0,
             "双击或右键“编辑待办事项”添加",
             12.5,
@@ -858,6 +910,13 @@ fn draw_todo(surface: &mut Surface, cfg: &WidgetConfig) {
             Align::Center,
             text_muted,
         );
+    }
+
+    // 右下角缩放握把（未锁定时）
+    if !cfg.locked {
+        let grip = (text_muted & 0x00FF_FFFF) | 0x7000_0000;
+        surface.draw_line(w - 13.0, h - 5.0, w - 5.0, h - 13.0, 1.3, grip);
+        surface.draw_line(w - 9.0, h - 5.0, w - 5.0, h - 9.0, 1.3, grip);
     }
 }
 
@@ -1001,23 +1060,6 @@ pub fn dir_refresh(cfg: &WidgetConfig, state: &mut WidgetState) {
     ensure_dir_browse(cfg, state, true);
 }
 
-/// 进入子文件夹。
-pub fn dir_enter(state: &mut WidgetState, sub_dir: String) {
-    if let WidgetState::DirBrowse {
-        current_dir,
-        entries,
-        scroll,
-        last_scan,
-        ..
-    } = state
-    {
-        *entries = scan_directory_entries(&sub_dir);
-        *current_dir = sub_dir;
-        *scroll = 0;
-        *last_scan = Instant::now();
-    }
-}
-
 /// 返回上一级目录（不超过绑定的根目录）。
 pub fn dir_go_up(state: &mut WidgetState) -> bool {
     if let WidgetState::DirBrowse {
@@ -1121,8 +1163,8 @@ pub fn dirs_view_btn_hit(cfg: &WidgetConfig, cx: i32, cy: i32) -> bool {
     cfg.kind == WidgetKind::Dirs
         && cy >= 5
         && cy <= DIRS_HEADER_H - 4
-        && cx >= cfg.w - 64
-        && cx <= cfg.w - 38
+        && cx >= cfg.w - 91
+        && cx <= cfg.w - 65
 }
 
 /// 判断是否点中顶栏右侧「在资源管理器中打开」按钮。
@@ -1130,8 +1172,8 @@ pub fn dirs_open_btn_hit(cfg: &WidgetConfig, cx: i32, cy: i32) -> bool {
     cfg.kind == WidgetKind::Dirs
         && cy >= 5
         && cy <= DIRS_HEADER_H - 4
-        && cx >= cfg.w - 34
-        && cx <= cfg.w - 8
+        && cx >= cfg.w - 63
+        && cx <= cfg.w - 37
 }
 
 /// 判断鼠标点击命中了文件夹内的哪一个条目（兼容列表与图标视图）。
@@ -1141,7 +1183,12 @@ pub fn dirs_hit_test(
     cx: i32,
     cy: i32,
 ) -> Option<DirEntryInfo> {
-    if cfg.kind != WidgetKind::Dirs || cx < 8 || cx > cfg.w - 8 || (cy as f32) < DIRS_CONTENT_TOP {
+    if cfg.kind != WidgetKind::Dirs
+        || cfg.collapsed
+        || cx < 8
+        || cx > cfg.w - 8
+        || (cy as f32) < DIRS_CONTENT_TOP
+    {
         return None;
     }
     let WidgetState::DirBrowse {
@@ -1259,22 +1306,26 @@ fn draw_dirs(surface: &mut Surface, cfg: &WidgetConfig, state: &mut WidgetState)
     ensure_dir_browse(cfg, state, false);
 
     let w = cfg.w as f32;
-    let h = cfg.h as f32;
+    let h = effective_height(cfg) as f32;
     let accent = cfg.accent | 0xFF00_0000;
     let (text_primary, _, text_muted, zebra_fill) = body_text_colors(cfg);
 
-    // 标题栏底色（无缝顶圆角贴合外框）
+    // 标题栏底色（无缝顶圆角贴合外框；卷起时整条圆角）
     let hdr_alpha = ((cfg.opacity.clamp(0.2, 1.0) * 140.0 + 110.0).round() as u32).clamp(165, 244);
     let (hdr_bg, hdr_text_col, hdr_sub_col, btn_bg, divider_col) = header_colors(cfg, hdr_alpha);
-    surface.fill_top_round_rect(0.75, 0.75, w - 1.5, DIRS_HEADER_H as f32 - 0.75, 7.0, hdr_bg);
-    surface.draw_line(
-        1.0,
-        DIRS_HEADER_H as f32,
-        w - 1.0,
-        DIRS_HEADER_H as f32,
-        1.0,
-        divider_col,
-    );
+    if cfg.collapsed {
+        surface.fill_round_rect(0.75, 0.75, w - 1.5, h - 1.5, 7.0, hdr_bg);
+    } else {
+        surface.fill_top_round_rect(0.75, 0.75, w - 1.5, DIRS_HEADER_H as f32 - 0.75, 7.0, hdr_bg);
+        surface.draw_line(
+            1.0,
+            DIRS_HEADER_H as f32,
+            w - 1.0,
+            DIRS_HEADER_H as f32,
+            1.0,
+            divider_col,
+        );
+    }
 
     let (in_sub, display_title, entry_count, entries_snapshot, scroll_pos) = match state {
         WidgetState::DirBrowse {
@@ -1337,7 +1388,7 @@ fn draw_dirs(surface: &mut Surface, cfg: &WidgetConfig, state: &mut WidgetState)
     surface.draw_text(
         title_x,
         9.0,
-        (w - title_x - 70.0).max(20.0),
+        (w - title_x - 98.0).max(20.0),
         22.0,
         &hdr_text,
         13.0,
@@ -1349,7 +1400,7 @@ fn draw_dirs(surface: &mut Surface, cfg: &WidgetConfig, state: &mut WidgetState)
     );
 
     // 右侧按钮 1：视图切换（图标网格 / 列表）
-    let view_x = (w - 62.0).max(24.0);
+    let view_x = (w - 90.0).max(24.0);
     surface.fill_round_rect(view_x, 8.0, 24.0, 22.0, 5.0, btn_bg);
     match cfg.dir_view {
         DirViewMode::Grid => {
@@ -1377,7 +1428,7 @@ fn draw_dirs(surface: &mut Surface, cfg: &WidgetConfig, state: &mut WidgetState)
     }
 
     // 右侧按钮 2：在资源管理器中打开
-    let open_x = (w - 33.0).max(24.0);
+    let open_x = (w - 62.0).max(24.0);
     surface.fill_round_rect(open_x, 8.0, 24.0, 22.0, 5.0, btn_bg);
     surface.draw_text(
         open_x,
@@ -1392,6 +1443,27 @@ fn draw_dirs(surface: &mut Surface, cfg: &WidgetConfig, state: &mut WidgetState)
         Align::Center,
         hdr_sub_col,
     );
+
+    // 右侧按钮 3：折叠 / 展开
+    let collapse_x = (w - FOLDER_TOGGLE_W as f32 + 2.0).max(26.0);
+    surface.fill_round_rect(collapse_x, 8.0, 24.0, 22.0, 5.0, btn_bg);
+    surface.draw_text(
+        collapse_x,
+        7.0,
+        24.0,
+        23.0,
+        if cfg.collapsed { "▸" } else { "▾" },
+        12.0,
+        true,
+        false,
+        Align::Center,
+        Align::Center,
+        hdr_sub_col,
+    );
+
+    if cfg.collapsed {
+        return;
+    }
 
     if cfg.note.trim().is_empty() {
         surface.draw_text(
