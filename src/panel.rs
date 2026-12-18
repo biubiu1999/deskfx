@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -34,7 +34,7 @@ use windows::Win32::UI::Controls::Dialogs::{
     ChooseColorW, GetOpenFileNameW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, OFN_FILEMUSTEXIST,
     OPENFILENAMEW,
 };
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, SetWindowTheme};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -45,7 +45,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ES_AUTOHSCROLL, GWL_USERDATA, HMENU, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
     LBN_SELCHANGE, LBS_NOTIFY, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DRAWITEM, WM_PAINT, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WM_DESTROY, WM_DRAWITEM, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WNDCLASSW, WS_CAPTION,
+    WS_CHILD,
     WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -130,33 +131,38 @@ const IDC_STATUS: i32 = 499;
 const IDC_APPLY: i32 = 403;
 const IDC_CLOSE: i32 = 404;
 
-// 极简现代浅色配色（COLORREF = 0x00BBGGRR）
-const CR_CANVAS: u32 = 0x00FB_F8F6; // #F6F8FB
-const CR_SIDEBAR: u32 = 0x00F6_F2EE; // #EEF2F6
-const CR_CARD: u32 = 0x00FF_FFFF; // #FFFFFF
-const CR_TEXT: u32 = 0x002A_170F; // #0F172A
-const CR_MUTED: u32 = 0x008B_7464; // #64748B
-const CR_ACCENT: u32 = 0x00EB_6325; // #2563EB
+// 深色 Graphite Ink 配色（COLORREF = 0x00BBGGRR）
+const CR_CANVAS: u32 = 0x001E_1610; // #10161E 画布
+const CR_SIDEBAR: u32 = 0x0026_1C14; // #141C26 侧栏
+const CR_CARD: u32 = 0x0028_1E16; // #161E28 卡片
+const CR_TEXT: u32 = 0x00F6_EFE9; // #E9EFF6 主文字
+const CR_MUTED: u32 = 0x00C7_B6A7; // #A7B6C7 次文字
+const CR_ACCENT: u32 = 0x00FF_9E5E; // #5E9EFF 强调色
 
 // GDI+ ARGB 配色（0xAARRGGBB）
-const ARGB_SIDEBAR: u32 = 0xFFEE_F2F6;
-const ARGB_DIVIDER: u32 = 0xFFE2_E8F0;
-const ARGB_ROW_SEP: u32 = 0xFFF1_F5F9;
-const ARGB_CARD_BG: u32 = 0xFFFF_FFFF;
-const ARGB_CARD_BORDER: u32 = 0xFFE6_ECF2;
-const ARGB_CARD_SHADOW: u32 = 0x0C0F_172A;
-const ARGB_INPUT_BG: u32 = 0xFFF8_FAFC;
-const ARGB_INPUT_BORDER: u32 = 0xFFCB_D5E1;
-const ARGB_SEG_TRACK: u32 = 0xFFF1_F5F9;
-const ARGB_ACCENT: u32 = 0xFF25_63EB;
-const ARGB_ACCENT_DARK: u32 = 0xFF1D_4ED8;
-const ARGB_ACCENT_SOFT: u32 = 0xFFDF_ECFF;
-const ARGB_TOGGLE_OFF: u32 = 0xFFCB_D5E1;
-const ARGB_BTN_BG: u32 = 0xFFFF_FFFF;
-const ARGB_BTN_PRESSED: u32 = 0xFFE2_E8F0;
-const ARGB_BTN_BORDER: u32 = 0xFFCB_D5E1;
-const ARGB_DANGER_BG: u32 = 0xFFFE_F2F2;
-const ARGB_DANGER_BORDER: u32 = 0xFFFE_CACA;
+const ARGB_SIDEBAR: u32 = 0xFF14_1C26;
+const ARGB_DIVIDER: u32 = 0xFF21_2B38;
+const ARGB_ROW_SEP: u32 = 0xFF1F_2937;
+const ARGB_CARD_BG: u32 = 0xFF16_1E28;
+const ARGB_CARD_BORDER: u32 = 0xFF2A_3546;
+const ARGB_CARD_SHADOW: u32 = 0x1A00_0000;
+const ARGB_CARD_HILITE: u32 = 0x12FF_FFFF;
+const ARGB_INPUT_BG: u32 = 0xFF0F_151D;
+const ARGB_INPUT_BORDER: u32 = 0xFF30_3D4F;
+const ARGB_SEG_TRACK: u32 = 0xFF11_1821;
+const ARGB_ACCENT: u32 = 0xFF5E_9EFF;
+const ARGB_ACCENT_DARK: u32 = 0xFF46_82F0;
+const ARGB_ACCENT_SOFT: u32 = 0xFF1F_2C41;
+const ARGB_TOGGLE_OFF: u32 = 0xFF3A_4757;
+const ARGB_BTN_BG: u32 = 0xFF1B_2431;
+const ARGB_BTN_PRESSED: u32 = 0xFF27_323F;
+const ARGB_BTN_BORDER: u32 = 0xFF2E_3A4B;
+const ARGB_DANGER_BG: u32 = 0xFF2B_1A20;
+const ARGB_DANGER_BORDER: u32 = 0xFF5C_2A33;
+const ARGB_NAV_ICON: u32 = 0xFF8C_9CAC;
+const CR_DISABLED_TEXT: u32 = 0x009A_8878; // #78889A
+const CR_DANGER_TEXT: u32 = 0x0094_8AF0; // #F08A94
+const CR_INPUT: u32 = 0x001D_150F; // #0F151D 输入框底色
 
 const SPEED_VALUES: [f32; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const SPEED_LABELS: [&str; 7] = [
@@ -302,7 +308,7 @@ impl SettingsPanel {
         unsafe {
             let canvas_brush = CreateSolidBrush(COLORREF(CR_CANVAS));
             let card_brush = CreateSolidBrush(COLORREF(CR_CARD));
-            let input_brush = CreateSolidBrush(COLORREF(0x00FC_FAF8)); // #F8FAFC
+            let input_brush = CreateSolidBrush(COLORREF(CR_INPUT)); // #0F151D
             let app_icon = load_app_icon(0);
 
             let cls_name = wide(PANEL_CLASS);
@@ -335,8 +341,8 @@ impl SettingsPanel {
             )
             .map_err(|e| format!("创建设置面板失败: {e:?}"))?;
 
-            // Win11 浅色标题栏 + 圆角窗口
-            let dark: u32 = 0;
+            // Win11 深色标题栏 + 圆角窗口 + 描边（沿用 Graphite Ink 配色）
+            let dark: u32 = 1;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -355,6 +361,13 @@ impl SettingsPanel {
                 hwnd,
                 DWMWA_CAPTION_COLOR,
                 &caption_color as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let border_color: u32 = 0x002A_3546; // #2A3546
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &border_color as *const u32 as *const c_void,
                 std::mem::size_of::<u32>() as u32,
             );
 
@@ -419,6 +432,7 @@ impl SettingsPanel {
     fn hwnd(&self) -> HWND {
         HWND(self.hwnd.load(Ordering::Relaxed) as *mut c_void)
     }
+
 
     fn sc(&self, v: i32) -> i32 {
         v * self.dpi.load(Ordering::Relaxed) / 96
@@ -1280,6 +1294,12 @@ impl SettingsPanel {
         let h = self.hwnd();
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(h, &mut ps);
+        self.paint_into(hdc);
+        let _ = EndPaint(h, &ps);
+    }
+
+    /// 把整块面板底板/卡片/文字画到任意 HDC（WM_PAINT 与 WM_PRINTCLIENT 共用）。
+    unsafe fn paint_into(&self, hdc: HDC) {
         let sc = |v: i32| self.sc(v);
         let tab = self.active_tab.load(Ordering::Relaxed).clamp(0, 4) as usize;
 
@@ -1307,6 +1327,34 @@ impl SettingsPanel {
                 sc(WIN_W - SIDEBAR_W) as f32,
                 1.0,
                 ARGB_DIVIDER,
+            );
+
+            // 顶部品牌区与内容区之间的细分割线
+            gdip_fill_rect(
+                g,
+                0.0,
+                sc(68) as f32,
+                sc(SIDEBAR_W) as f32,
+                1.0,
+                ARGB_DIVIDER,
+            );
+            gdip_fill_rect(
+                g,
+                sc(SIDEBAR_W + 1) as f32,
+                sc(76) as f32,
+                sc(WIN_W - SIDEBAR_W) as f32,
+                1.0,
+                ARGB_DIVIDER,
+            );
+            // 页签标题左侧的强调色竖条
+            gdip_fill_round_rect(
+                g,
+                sc(SIDEBAR_W + 12) as f32,
+                sc(23) as f32,
+                sc(3) as f32,
+                sc(18) as f32,
+                1.5,
+                ARGB_ACCENT,
             );
 
             // 右侧主区域白卡片
@@ -1417,6 +1465,21 @@ impl SettingsPanel {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
+        // 侧边栏底部版本信息
+        draw_gdi_text(
+            hdc,
+            "DeskFX v0.1.0",
+            self.small_font,
+            CR_MUTED,
+            RECT {
+                left: sc(20),
+                top: sc(552),
+                right: sc(SIDEBAR_W - 10),
+                bottom: sc(572),
+            },
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+
         // 页签标题与简介
         let (page_title, page_desc) = TAB_TITLES[tab];
         draw_gdi_text(
@@ -1445,8 +1508,6 @@ impl SettingsPanel {
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-
-        let _ = EndPaint(h, &ps);
     }
 
     /// 自绘现代控件：侧边栏导航（含矢量图标）、滑动开关、分段胶囊、取色块、主/次按钮。
@@ -1504,7 +1565,7 @@ impl SettingsPanel {
                 } else if pressed {
                     gdip_fill_round_rect(g, x, y, w, h, radius, ARGB_BTN_PRESSED);
                 }
-                let icon_col = if active { ARGB_ACCENT } else { 0xFF64_748B };
+                let icon_col = if active { ARGB_ACCENT } else { ARGB_NAV_ICON };
                 draw_nav_icon(g, idx, rc.left as f32 + sc(16) as f32, rc.top as f32 + h * 0.5, sc(14) as f32, icon_col);
             }
             let txt_rc = RECT {
@@ -1544,7 +1605,7 @@ impl SettingsPanel {
                 let pad = sc(3) as f32;
                 let knob = track_h - pad * 2.0;
                 let kx = if on { tx + track_w - pad - knob } else { tx + pad };
-                gdip_fill_circle(g, kx, ty + pad, knob, 0xFFFF_FFFF);
+                gdip_fill_circle(g, kx, ty + pad, knob, 0xFFF2_F6FA);
                 let _ = GdipDeleteGraphics(g);
             }
             return;
@@ -1587,7 +1648,7 @@ impl SettingsPanel {
                 let dx = rc.left as f32 + sc(8) as f32;
                 let dy = rc.top as f32 + (h - dot) * 0.5;
                 gdip_fill_circle(g, dx, dy, dot, 0xFF00_0000 | (rgb & 0x00FF_FFFF));
-                gdip_stroke_circle(g, dx, dy, dot, 1.0, 0x3300_0000);
+                gdip_stroke_circle(g, dx, dy, dot, 1.0, 0x40FF_FFFF);
                 let _ = GdipDeleteGraphics(g);
             }
             let hex = if is_default {
@@ -1617,13 +1678,13 @@ impl SettingsPanel {
         let is_danger = id == IDC_REMOVE_WIDGET;
         let radius = sc(8) as f32;
         let (fill, border, text_color) = if disabled {
-            (0xFFF1_F5F9, 0xFFE2_E8F0, 0x00B8_A394)
+            (0xFF17_1F29, 0xFF23_2E3C, CR_DISABLED_TEXT)
         } else if is_primary {
             let bg = if pressed { ARGB_ACCENT_DARK } else { ARGB_ACCENT };
             (bg, bg, 0x00FF_FFFF)
         } else if is_danger {
-            let bg = if pressed { 0xFFFE_E2E2 } else { ARGB_DANGER_BG };
-            (bg, ARGB_DANGER_BORDER, 0x0026_26DC)
+            let bg = if pressed { 0xFF3A_2229 } else { ARGB_DANGER_BG };
+            (bg, ARGB_DANGER_BORDER, CR_DANGER_TEXT)
         } else {
             let bg = if pressed { ARGB_BTN_PRESSED } else { ARGB_BTN_BG };
             (bg, ARGB_BTN_BORDER, CR_TEXT)
@@ -1951,7 +2012,7 @@ impl SettingsPanel {
                 make(
                     "LISTBOX",
                     "",
-                    s | LBS_NOTIFY as u32 | WS_BORDER.0 | WS_VSCROLL.0 | WS_TABSTOP.0,
+                    s | LBS_NOTIFY as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
                     lx,
                     118,
                     544,
@@ -2053,10 +2114,41 @@ impl SettingsPanel {
         let w_labels: Vec<&str> = WidgetKind::ALL.iter().map(|k| k.label()).collect();
         fill_combo(dlg(parent, IDC_WIDGET_KIND), &w_labels);
         SendMessageW(dlg(parent, IDC_WIDGET_KIND), CB_SETCURSEL, WPARAM(0), LPARAM(0));
+
+        // 原生下拉框 / 输入框 / 列表框跟随深色面板，避免出现浅色方块
+        for id in [
+            IDC_MONITOR_SEL,
+            IDC_SPEED,
+            IDC_FPS,
+            IDC_FX_INTENSITY,
+            IDC_TB_ALPHA,
+            IDC_WIDGET_KIND,
+        ] {
+            dark_control_theme(dlg(parent, id), "DarkMode_CFD");
+        }
+        for id in [IDC_PATH, IDC_W_OPACITY, IDC_W_TODO] {
+            dark_control_theme(dlg(parent, id), "DarkMode_Explorer");
+        }
+        dark_control_theme(dlg(parent, IDC_WIDGET_LIST), "DarkMode_Explorer");
     }
 
     fn is_card_label(&self, hwnd: HWND) -> bool {
-        self.controls.lock().unwrap().card_labels.contains(&hwnd)
+        if self.controls.lock().unwrap().card_labels.contains(&hwnd) {
+            return true;
+        }
+        // 下拉框自身不画底板，落在卡片内时按卡片色铺底，避免出现浅色方块
+        const CARD_COMBOS: [i32; 6] = [
+            IDC_MONITOR_SEL,
+            IDC_SPEED,
+            IDC_FPS,
+            IDC_FX_INTENSITY,
+            IDC_TB_ALPHA,
+            IDC_WIDGET_KIND,
+        ];
+        let parent = self.hwnd();
+        CARD_COMBOS
+            .iter()
+            .any(|&id| unsafe { dlg(parent, id) == hwnd })
     }
 
     fn is_muted_label(&self, hwnd: HWND) -> bool {
@@ -2077,6 +2169,15 @@ impl Drop for SettingsPanel {
             let _ = DeleteObject(self.small_font);
         }
     }
+}
+
+/// 让原生子控件走深色主题（下拉框用 DarkMode_CFD，输入框/列表框用 DarkMode_Explorer）。
+unsafe fn dark_control_theme(h: HWND, theme: &str) {
+    if h.0.is_null() {
+        return;
+    }
+    let name = wide(theme);
+    let _ = SetWindowTheme(h, PCWSTR(name.as_ptr()), PCWSTR::null());
 }
 
 unsafe fn make_font(height: i32, weight: i32) -> HFONT {
@@ -2267,9 +2368,10 @@ unsafe fn gdip_stroke_circle(g: *mut GpGraphics, x: f32, y: f32, d: f32, width: 
 }
 
 unsafe fn gdip_elevated_card(g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    // 轻量柔和底部阴影 + 纯白卡片 + 细描边
-    gdip_fill_round_rect(g, x, y + 2.5, w, h, r, ARGB_CARD_SHADOW);
+    // 轻量底部投影 + 深色卡片 + 细描边 + 顶部一道极淡内高光（让卡片有厚度）
+    gdip_fill_round_rect(g, x, y + 2.0, w, h, r, ARGB_CARD_SHADOW);
     gdip_fill_round_rect(g, x, y, w, h, r, ARGB_CARD_BG);
+    gdip_fill_round_rect(g, x + r * 0.6, y + 1.0, w - r * 1.2, 1.0, 0.5, ARGB_CARD_HILITE);
     gdip_stroke_round_rect(g, x, y, w, h, r, 1.0, ARGB_CARD_BORDER);
 }
 
@@ -2348,6 +2450,13 @@ unsafe extern "system" fn panel_wnd_proc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_PRINTCLIENT => {
+            if let Some(p) = panel_of(hwnd) {
+                p.paint_into(HDC(wparam.0 as *mut c_void));
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_DRAWITEM => {
             if let Some(p) = panel_of(hwnd) {
                 let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
@@ -2386,7 +2495,7 @@ unsafe extern "system" fn panel_wnd_proc(
             if let Some(p) = panel_of(hwnd) {
                 let hdc = HDC(wparam.0 as *mut c_void);
                 SetTextColor(hdc, COLORREF(CR_TEXT));
-                SetBkColor(hdc, COLORREF(0x00FC_FAF8));
+                SetBkColor(hdc, COLORREF(CR_INPUT));
                 return LRESULT(p.input_brush.0 as isize);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2395,8 +2504,8 @@ unsafe extern "system" fn panel_wnd_proc(
             if let Some(p) = panel_of(hwnd) {
                 let hdc = HDC(wparam.0 as *mut c_void);
                 SetTextColor(hdc, COLORREF(CR_TEXT));
-                SetBkColor(hdc, COLORREF(CR_CARD));
-                return LRESULT(p.card_brush.0 as isize);
+                SetBkColor(hdc, COLORREF(CR_INPUT));
+                return LRESULT(p.input_brush.0 as isize);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
