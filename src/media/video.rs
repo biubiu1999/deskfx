@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use windows::core::{Interface, GUID, PCWSTR, PROPVARIANT};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
@@ -23,6 +24,8 @@ pub struct Nv12FrameRef<'a> {
     pub height: u32,
     pub y: &'a [u8],
     pub uv: &'a [u8],
+    /// 本帧按视频原生帧率应展示的时长
+    pub duration: Duration,
 }
 
 /// 视频解码器。
@@ -31,6 +34,7 @@ pub struct VideoDecoder {
     stream_index: u32,
     width: u32,
     height: u32,
+    native_frame_duration: Duration,
     /// 复用的帧缓冲区（Y + UV），避免每帧堆分配
     scratch: Vec<u8>,
 }
@@ -94,8 +98,15 @@ impl VideoDecoder {
             out_type
                 .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)
                 .map_err(|e| format!("设置尺寸失败: {e:?}"))?;
+            let mut native_frame_duration = Duration::from_secs_f64(1.0 / 24.0);
             if let Ok(rate) = native_type.GetUINT64(&MF_MT_FRAME_RATE) {
                 let _ = out_type.SetUINT64(&MF_MT_FRAME_RATE, rate);
+                let num = (rate >> 32) as u32;
+                let den = (rate & 0xFFFF_FFFF) as u32;
+                if num > 0 && den > 0 {
+                    let sec = (den as f64 / num as f64).clamp(1.0 / 240.0, 1.0);
+                    native_frame_duration = Duration::from_secs_f64(sec);
+                }
             }
 
             reader
@@ -108,9 +119,15 @@ impl VideoDecoder {
                 stream_index,
                 width,
                 height,
+                native_frame_duration,
                 scratch: vec![0u8; total],
             })
         }
+    }
+
+    /// 视频原生单帧时长。
+    pub fn native_frame_duration(&self) -> Duration {
+        self.native_frame_duration
     }
 
     /// 寻址回到片头，实现零重开无缝循环。
@@ -174,6 +191,14 @@ impl VideoDecoder {
                 }
             }
 
+            let dur_100ns = sample.GetSampleDuration().unwrap_or(0);
+            let duration = if dur_100ns > 0 {
+                Duration::from_nanos((dur_100ns as u64).saturating_mul(100))
+                    .clamp(Duration::from_millis(4), Duration::from_secs(1))
+            } else {
+                self.native_frame_duration
+            };
+
             let y_len = self.width as usize * self.height as usize;
             let (y, uv) = self.scratch.split_at(y_len);
             Some(Nv12FrameRef {
@@ -181,6 +206,7 @@ impl VideoDecoder {
                 height: self.height,
                 y,
                 uv,
+                duration,
             })
         }
     }

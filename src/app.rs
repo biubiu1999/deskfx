@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::config::{Config, TaskbarStyle};
 use crate::logger::log_error;
+use crate::web_wallpaper::WebWallpaperManager;
 use crate::widget::WidgetManager;
 
 static SHARED: OnceLock<Arc<Mutex<Config>>> = OnceLock::new();
@@ -19,9 +20,10 @@ static APP_STATE: AtomicIsize = AtomicIsize::new(0);
 /// 主消息窗口句柄，用于部件窗口把事件投递回主线程。
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
-/// 应用状态：部件管理器。
+/// 应用状态：部件管理器与网页壁纸管理器。
 pub struct AppState {
     pub manager: WidgetManager,
+    pub web_wallpaper: WebWallpaperManager,
 }
 
 /// 转发到主线程动作的钩子。
@@ -95,6 +97,16 @@ pub fn app_state() -> Option<&'static mut AppState> {
 pub fn notify_config_changed() {
     if let Some(state) = app_state() {
         state.manager.sync();
+        let rects = state.manager.collect_fence_backdrops();
+        state.web_wallpaper.sync_fence_backdrops(&rects);
+    }
+}
+
+/// 将当前所有展开且可见的分组框坐标同步给网页壁纸层，渲染毛玻璃底板。
+pub fn sync_fence_backdrops() {
+    if let Some(state) = app_state() {
+        let rects = state.manager.collect_fence_backdrops();
+        state.web_wallpaper.sync_fence_backdrops(&rects);
     }
 }
 
@@ -108,5 +120,22 @@ pub fn main_hwnd() -> windows::Win32::Foundation::HWND {
     windows::Win32::Foundation::HWND(MAIN_HWND.load(Ordering::Relaxed) as *mut std::ffi::c_void)
 }
 
+/// 通知主线程热更新网页壁纸层。
+pub fn sync_web_wallpaper() {
+    let hwnd = main_hwnd();
+    if !hwnd.0.is_null() {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                hwnd,
+                WM_SYNC_WEB,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    }
+}
+
 /// 部件请求主线程处理事件时使用的消息。
 pub const WM_PUMP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+/// 请求主线程同步交互网页壁纸层的消息。
+pub const WM_SYNC_WEB: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;

@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>盘龙古道 · 动态桌面</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1410; }
+  #bg {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    z-index: 0;
+  }
+  #fx {
+    position: fixed; inset: 0;
+    z-index: 1;
+    display: block;
+  }
+  #vignette {
+    position: fixed; inset: 0; z-index: 2;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 60%, rgba(0,0,0,0.3) 100%);
+  }
+</style>
+</head>
+<body>
+  <img id="bg" src="assets/bg.jpg" alt="盘龙古道">
+  <canvas id="fx"></canvas>
+  <div id="vignette"></div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('fx');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0;
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  // 暖金 / 暖白 / 雪青 / 戈壁褐
+  const WARM = [242, 192, 120];
+  const WARM_WHITE = [255, 243, 224];
+  const SNOW = [207, 224, 234];
+  const DUST = [185, 138, 90];
+
+  const mouse = { x: -9999, y: -9999, active: false };
+  let motes = [];        // 鼠标划起的暖光浮尘
+  let flakes = [];       // 环境飘落细雪 / 微尘
+  let lights = [];      // 公路流光
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+
+  function rgba(c, a) { return `rgba(${c[0]},${c[1]},${c[2]},${a})`; }
+
+  function resize() {
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    initAmbient();
+    initLights();
+  }
+
+  // 环境飘落颗粒：上半幅偏细雪，下半幅偏暖尘
+  function initAmbient() {
+    flakes = [];
+    const n = Math.round((W * H) / 26000);
+    for (let i = 0; i < n; i++) {
+      const upper = Math.random() < 0.45;
+      flakes.push({
+        x: rand(0, W),
+        y: rand(0, H),
+        r: rand(0.6, upper ? 1.8 : 1.4),
+        vy: rand(0.15, upper ? 0.5 : 0.35),
+        sway: rand(0.2, 0.8),
+        phase: rand(0, Math.PI * 2),
+        color: upper ? SNOW : DUST,
+        alpha: rand(0.15, upper ? 0.45 : 0.3),
+      });
+    }
+  }
+
+  // 公路流光：沿下半幅蜿蜒路径缓慢往返
+  function initLights() {
+    lights = [];
+    const lanes = [
+      { yRatio: 0.66, amp: H * 0.05, speed: 0.0016, color: WARM_WHITE },
+      { yRatio: 0.76, amp: H * 0.07, speed: 0.0011, color: WARM },
+      { yRatio: 0.86, amp: H * 0.04, speed: 0.0020, color: WARM_WHITE },
+    ];
+    lanes.forEach((l, i) => {
+      lights.push({
+        ...l,
+        t: Math.random(),
+        dir: Math.random() < 0.5 ? 1 : -1,
+        k: rand(2.5, 4),
+        phase: rand(0, Math.PI * 2),
+      });
+    });
+  }
+
+  function laneY(l, t) {
+    return H * l.yRatio + Math.sin(t * l.k * Math.PI + l.phase) * l.amp;
+  }
+
+  function spawnMote(x, y) {
+    if (motes.length > 140) return;
+    motes.push({
+      x, y,
+      r: rand(1.2, 3.2),
+      life: 1,
+      decay: rand(0.012, 0.025),
+      vx: rand(-0.3, 0.3),
+      vy: rand(-0.6, -0.15),
+      color: Math.random() < 0.6 ? WARM : WARM_WHITE,
+    });
+  }
+
+  function step(now) {
+    const t = now / 1000;
+    ctx.clearRect(0, 0, W, H);
+
+    // 1) 鼠标暖光晕
+    if (mouse.active) {
+      const g = ctx.createRadialGradient(mouse.x, mouse.y, 0, mouse.x, mouse.y, 170);
+      g.addColorStop(0, rgba(WARM, 0.18));
+      g.addColorStop(0.5, rgba(WARM, 0.07));
+      g.addColorStop(1, rgba(WARM, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(mouse.x, mouse.y, 170, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2) 环境飘落颗粒
+    for (const f of flakes) {
+      f.y += f.vy;
+      f.x += Math.sin(t * f.sway + f.phase) * 0.3;
+      if (f.y > H + 4) { f.y = -4; f.x = rand(0, W); }
+      if (f.x < 0) f.x = W; if (f.x > W) f.x = 0;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(f.color, f.alpha);
+      ctx.fill();
+    }
+
+    // 3) 公路流光（带拖尾残影）
+    for (const l of lights) {
+      l.t += l.speed * l.dir;
+      if (l.t > 1) { l.t = 1; l.dir = -1; }
+      if (l.t < 0) { l.t = 0; l.dir = 1; }
+      const x = l.t * W;
+      const y = laneY(l, l.t);
+
+      for (let s = 1; s <= 5; s++) {
+        const st = l.t - l.dir * s * 0.015;
+        if (st < 0 || st > 1) continue;
+        const sx = st * W, sy = laneY(l, st);
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.5 - s * 0.5, 0, Math.PI * 2);
+        ctx.fillStyle = rgba(l.color, 0.25 - s * 0.04);
+        ctx.fill();
+      }
+      ctx.shadowColor = rgba(l.color, 0.9);
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(l.color, 0.95);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    // 4) 鼠标浮尘
+    for (let i = motes.length - 1; i >= 0; i--) {
+      const m = motes[i];
+      m.life -= m.decay;
+      m.x += m.vx; m.y += m.vy;
+      if (m.life <= 0) { motes.splice(i, 1); continue; }
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r * m.life, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(m.color, m.life * 0.6);
+      ctx.fill();
+    }
+
+    requestAnimationFrame(step);
+  }
+
+  window.addEventListener('mousemove', e => {
+    const px = mouse.x, py = mouse.y;
+    mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
+    if (Math.hypot(mouse.x - px, mouse.y - py) > 14) spawnMote(mouse.x, mouse.y);
+  });
+  window.addEventListener('mouseleave', () => { mouse.active = false; mouse.x = -9999; mouse.y = -9999; });
+  window.addEventListener('touchmove', e => {
+    const tt = e.touches[0];
+    mouse.x = tt.clientX; mouse.y = tt.clientY; mouse.active = true;
+    spawnMote(mouse.x, mouse.y);
+  }, { passive: true });
+
+  window.addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(step);
+})();
+</script>
+</body>
+</html>

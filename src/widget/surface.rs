@@ -14,25 +14,19 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::GdiPlus::{
     DashCapFlat, FillModeWinding, FontStyleBold, FontStyleRegular, FontStyleStrikeout,
-    GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0,
+    GdipAddPathArc, GdipAddPathLine, GdipClosePathFigure, GdipCreateBitmapFromScan0,
     GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreatePath, GdipCreatePen1,
     GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont,
     GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
-    GdipDeleteStringFormat, GdipDisposeImage, GdipDrawEllipse, GdipDrawImageRect, GdipDrawLine,
-    GdipDrawPath, GdipDrawString, GdipFillEllipse, GdipFillPath, GdipGetImageGraphicsContext,
-    GdipGraphicsClear, GdipSetPenLineCap197819, GdipSetSmoothingMode, GdipSetStringFormatAlign,
+    GdipDeleteStringFormat, GdipDisposeImage, GdipDrawEllipse, GdipDrawLine, GdipDrawPath,
+    GdipDrawString, GdipFillEllipse, GdipFillPath, GdipGetImageGraphicsContext, GdipGraphicsClear,
+    GdipSetPenLineCap197819, GdipSetSmoothingMode, GdipSetStringFormatAlign,
     GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming, GdipSetTextRenderingHint,
     GdiplusStartup, GdiplusStartupInput, GpBitmap, GpBrush, GpFont, GpFontFamily, GpGraphics,
-    GpImage, GpPath, GpPen, GpSolidFill, GpStringFormat, LineCapRound, RectF,
-    SmoothingModeAntiAlias, Status, StringAlignment, StringAlignmentCenter, StringAlignmentFar,
-    StringAlignmentNear, StringTrimmingEllipsisCharacter, TextRenderingHintAntiAliasGridFit,
-    UnitPixel,
+    GpImage, GpPath, GpPen, GpSolidFill, GpStringFormat, LineCapRound, RectF, SmoothingModeAntiAlias,
+    Status, StringAlignment, StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
+    StringTrimmingEllipsisCharacter, TextRenderingHintAntiAliasGridFit, UnitPixel,
 };
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
-use windows::Win32::UI::Shell::{
-    SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES,
-};
-use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
 use crate::win::wide;
 
@@ -198,6 +192,52 @@ impl Surface {
         }
     }
 
+    /// 填充仅顶部两角圆角、底部两角直角的矩形（用于与外框无缝贴合的标题栏）。
+    pub fn fill_top_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, argb: u32) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        unsafe {
+            let path = build_top_round_rect_path(x, y, w, h, radius);
+            if path.is_null() {
+                return;
+            }
+            let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+            if GdipCreateSolidFill(argb, &mut brush) == Status(0) && !brush.is_null() {
+                let _ = GdipFillPath(self.graphics, brush as *mut GpBrush, path);
+                let _ = GdipDeleteBrush(brush as *mut GpBrush);
+            }
+            let _ = GdipDeletePath(path);
+        }
+    }
+
+    /// 填充仅底部两角圆角、顶部两角直角的矩形（用于标题栏下方的底板无缝衔接）。
+    pub fn fill_bottom_round_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        argb: u32,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        unsafe {
+            let path = build_bottom_round_rect_path(x, y, w, h, radius);
+            if path.is_null() {
+                return;
+            }
+            let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+            if GdipCreateSolidFill(argb, &mut brush) == Status(0) && !brush.is_null() {
+                let _ = GdipFillPath(self.graphics, brush as *mut GpBrush, path);
+                let _ = GdipDeleteBrush(brush as *mut GpBrush);
+            }
+            let _ = GdipDeletePath(path);
+        }
+    }
+
     /// 画抗锯齿圆头直线。
     pub fn draw_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, argb: u32) {
         unsafe {
@@ -310,7 +350,7 @@ impl Surface {
         }
     }
 
-    /// 绘制自动换行的多行抗锯齿文本（用于记事本正文与图标名称）。
+    /// 绘制自动换行的多行抗锯齿文本（用于记事本正文与待办内容）。
     #[allow(clippy::too_many_arguments)]
     pub fn draw_text_wrapped(
         &mut self,
@@ -373,57 +413,6 @@ impl Surface {
                 let _ = GdipDeleteStringFormat(fmt);
             }
             let _ = GdipDeleteFont(font);
-        }
-    }
-
-    /// 提取文件/快捷方式/目录的系统大图标并绘制到指定矩形，返回是否成功绘制。
-    pub fn draw_file_icon(&mut self, path: &str, x: f32, y: f32, size: f32) -> bool {
-        if path.is_empty() || size <= 0.0 {
-            return false;
-        }
-        let path_w = wide(path);
-        unsafe {
-            let mut sfi = SHFILEINFOW::default();
-            let cb = std::mem::size_of::<SHFILEINFOW>() as u32;
-            let ok = SHGetFileInfoW(
-                PCWSTR(path_w.as_ptr()),
-                FILE_ATTRIBUTE_NORMAL,
-                Some(&mut sfi),
-                cb,
-                SHGFI_ICON | SHGFI_LARGEICON,
-            ) != 0
-                && !sfi.hIcon.is_invalid();
-
-            let ok = if ok {
-                true
-            } else {
-                SHGetFileInfoW(
-                    PCWSTR(path_w.as_ptr()),
-                    FILE_ATTRIBUTE_NORMAL,
-                    Some(&mut sfi),
-                    cb,
-                    SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES,
-                ) != 0
-                    && !sfi.hIcon.is_invalid()
-            };
-
-            if !ok {
-                return false;
-            }
-
-            let mut bmp: *mut GpBitmap = std::ptr::null_mut();
-            let drawn = if GdipCreateBitmapFromHICON(sfi.hIcon, &mut bmp) == Status(0)
-                && !bmp.is_null()
-            {
-                let res =
-                    GdipDrawImageRect(self.graphics, bmp as *mut GpImage, x, y, size, size);
-                let _ = GdipDisposeImage(bmp as *mut GpImage);
-                res == Status(0)
-            } else {
-                false
-            };
-            let _ = DestroyIcon(sfi.hIcon);
-            drawn
         }
     }
 
@@ -534,6 +523,38 @@ unsafe fn build_round_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> 
     let _ = GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
     let _ = GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
     let _ = GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    let _ = GdipClosePathFigure(path);
+    path
+}
+
+unsafe fn build_top_round_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> *mut GpPath {
+    let mut path: *mut GpPath = std::ptr::null_mut();
+    if GdipCreatePath(FillModeWinding, &mut path) != Status(0) || path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let r = radius.clamp(0.0, (w * 0.5).min(h).max(0.0));
+    let d = (r * 2.0).max(0.1);
+    let _ = GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    let _ = GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+    let _ = GdipAddPathLine(path, x + w, y + r, x + w, y + h);
+    let _ = GdipAddPathLine(path, x + w, y + h, x, y + h);
+    let _ = GdipAddPathLine(path, x, y + h, x, y + r);
+    let _ = GdipClosePathFigure(path);
+    path
+}
+
+unsafe fn build_bottom_round_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> *mut GpPath {
+    let mut path: *mut GpPath = std::ptr::null_mut();
+    if GdipCreatePath(FillModeWinding, &mut path) != Status(0) || path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let r = radius.clamp(0.0, (w * 0.5).min(h).max(0.0));
+    let d = (r * 2.0).max(0.1);
+    let _ = GdipAddPathLine(path, x, y, x + w, y);
+    let _ = GdipAddPathLine(path, x + w, y, x + w, y + h - r);
+    let _ = GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+    let _ = GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+    let _ = GdipAddPathLine(path, x, y + h - r, x, y);
     let _ = GdipClosePathFigure(path);
     path
 }

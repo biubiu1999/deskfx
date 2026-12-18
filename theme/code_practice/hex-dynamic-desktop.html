@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hex Dynamic Desktop</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #061014; }
+  /* 背景原图，等比铺满 */
+  #bg {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    z-index: 0;
+  }
+  /* 交互六边形画布 */
+  #fx {
+    position: fixed; inset: 0;
+    z-index: 1;
+    display: block;
+    cursor: crosshair;
+  }
+  /* 底部轻微暗角，保留原图质感 */
+  #vignette {
+    position: fixed; inset: 0; z-index: 2;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,0.35) 100%);
+  }
+</style>
+</head>
+<body>
+  <img id="bg" src="assets/bg.png" alt="background">
+  <canvas id="fx"></canvas>
+  <div id="vignette"></div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('fx');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 1.25);
+
+  // 与背景呼应的配色：青 / 青绿 / 蓝 / 蓝紫 / 紫 / 粉
+  const PALETTE = [
+    [ 94, 200, 216],
+    [126, 201, 184],
+    [ 90, 150, 205],
+    [122, 134, 201],
+    [150, 130, 190],
+    [232, 160, 168],
+  ];
+
+  let hexs = [];
+  let particles = [];
+  let gridSize = 34;          // 六边形外接圆半径
+  const mouse = { x: -9999, y: -9999, active: false };
+  const ghost = { x: 0, y: 0, t: 0 };   // 无人操作时的自动巡游光点
+
+  function rand(a, b) { return a + Math.random() * (b - a); }
+
+  function buildGrid() {
+    hexs = [];
+    particles = [];
+    const cols = Math.ceil(W / (gridSize * 1.5)) + 2;
+    const rows = Math.ceil(H / (gridSize * Math.sqrt(3))) + 2;
+    for (let c = -1; c < cols; c++) {
+      const x = c * gridSize * 1.5;
+      const odd = ((c % 2) + 2) % 2 === 1;
+      for (let r = -1; r < rows; r++) {
+        const y = r * gridSize * Math.sqrt(3) + (odd ? gridSize * Math.sqrt(3) / 2 : 0);
+        const color = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+        hexs.push({
+          x, y,
+          color,
+          phase: rand(0, Math.PI * 2),
+          breathe: rand(0.7, 1.3),
+          glow: 0,                 // 当前亮度 0~1（平滑）
+          scale: rand(0.85, 1.05),
+        });
+      }
+    }
+  }
+
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    // 屏幕越宽格子越大，控制密度
+    gridSize = Math.max(38, Math.min(54, W / 34));
+    buildGrid();
+  }
+
+  function hexPath(x, y, size) {
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = Math.PI / 180 * (60 * i);
+      const px = x + size * Math.cos(a);
+      const py = y + size * Math.sin(a);
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function rgba(c, a) {
+    return `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+  }
+
+  function spawnParticle(x, y, color) {
+    if (particles.length > 120) return;
+    particles.push({
+      x, y,
+      size: rand(6, 14),
+      color,
+      life: 1,
+      decay: rand(0.015, 0.03),
+      vy: rand(-0.5, -0.15),
+      vx: rand(-0.2, 0.2),
+    });
+  }
+
+  function proximity(hex, px, py) {
+    const dx = hex.x - px, dy = hex.y - py;
+    const d = Math.hypot(dx, dy);
+    const R = gridSize * 2.1;
+    return Math.max(0, 1 - d / R);
+  }
+
+  function step(now) {
+    const t = now / 1000;
+
+    // 自动巡游：光点沿李萨如轨迹缓慢游走，保证静态时也有微光流动
+    ghost.t += 0.004;
+    ghost.x = W / 2 + Math.cos(ghost.t * 1.1) * W * 0.35;
+    ghost.y = H / 2 + Math.sin(ghost.t * 1.7) * H * 0.35;
+
+    // 有效触点：鼠标优先，否则用巡游光点
+    const tx = mouse.active ? mouse.x : ghost.x;
+    const ty = mouse.active ? mouse.y : ghost.y;
+
+    ctx.clearRect(0, 0, W, H);
+
+    const R = gridSize * 2.1;
+
+    for (const h of hexs) {
+      const p = Math.max(proximity(h, tx, ty), proximity(h, ghost.x, ghost.y) * 0.55);
+      const target = p;
+      h.glow += (target - h.glow) * 0.12;   // 平滑趋近
+
+      const breath = 0.10 + 0.05 * Math.sin(t * h.breathe + h.phase);
+      const alpha = Math.min(1, breath + h.glow * 0.8);
+      const size = gridSize * h.scale * (1 + h.glow * 0.12);
+
+      // 填充
+      hexPath(h.x, h.y, size);
+      ctx.fillStyle = rgba(h.color, alpha * 0.35);
+      ctx.fill();
+
+      // 轻量外柔光描边（替代高开销 shadowBlur，大幅降低 GPU 3D 与 DWM 占用）
+      if (h.glow > 0.15) {
+        ctx.lineWidth = 3.2 + h.glow * 2.4;
+        ctx.strokeStyle = rgba(h.color, h.glow * 0.28);
+        ctx.stroke();
+      }
+
+      // 描边
+      ctx.lineWidth = 1.2 + h.glow * 1.4;
+      ctx.strokeStyle = rgba(h.color, alpha + h.glow * 0.35);
+      ctx.stroke();
+
+      // 高亮时中心再叠一层亮色
+      if (h.glow > 0.3) {
+        hexPath(h.x, h.y, size * 0.55);
+        ctx.fillStyle = rgba([255, 255, 255], (h.glow - 0.3) * 0.25);
+        ctx.fill();
+      }
+    }
+
+    // 轨迹粒子
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.life -= pt.decay;
+      pt.x += pt.vx; pt.y += pt.vy;
+      if (pt.life <= 0) { particles.splice(i, 1); continue; }
+      hexPath(pt.x, pt.y, pt.size * pt.life);
+      ctx.fillStyle = rgba(pt.color, pt.life * 0.35);
+      ctx.fill();
+      ctx.strokeStyle = rgba(pt.color, pt.life * 0.6);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    requestAnimationFrame(step);
+  }
+
+  // 鼠标 / 触摸
+  function setPoint(x, y) {
+    mouse.x = x; mouse.y = y; mouse.active = true;
+  }
+  window.addEventListener('mousemove', e => {
+    const prevX = mouse.x, prevY = mouse.y;
+    setPoint(e.clientX, e.clientY);
+    // 移动轨迹上撒粒子
+    if (Math.hypot(mouse.x - prevX, mouse.y - prevY) > 18) {
+      const c = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+      spawnParticle(mouse.x, mouse.y, c);
+    }
+  });
+  window.addEventListener('mouseleave', () => { mouse.active = false; mouse.x = -9999; mouse.y = -9999; });
+  window.addEventListener('touchmove', e => {
+    const t = e.touches[0];
+    setPoint(t.clientX, t.clientY);
+  }, { passive: true });
+  window.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    setPoint(t.clientX, t.clientY);
+  }, { passive: true });
+
+  window.addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(step);
+})();
+</script>
+</body>
+</html>

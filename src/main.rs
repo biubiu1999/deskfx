@@ -17,26 +17,47 @@ mod render;
 mod taskbar;
 mod tray;
 mod wallpaper;
+mod web_wallpaper;
 mod widget;
 mod win;
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetDoubleClickTime, VK_LBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostQuitMessage,
-    RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer,
+    PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, HWND_MESSAGE, MSG,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_TIMER, WNDCLASSW,
 };
 
 use crate::panel::SettingsPanel;
 use crate::taskbar::TaskbarManager;
 use crate::tray::Tray;
 use crate::wallpaper::WallpaperLayer;
+use crate::web_wallpaper::WebWallpaperManager;
 use crate::widget::WidgetManager;
+
+const TIMER_WEB_MOUSE: usize = 9001;
+const TIMER_DESKTOP_DBLCLK: usize = 9002;
+
+#[derive(Default)]
+struct DesktopClickTracker {
+    was_down: bool,
+    last_blank_click: Option<(Instant, POINT)>,
+}
+
+thread_local! {
+    static DESKTOP_CLICK: RefCell<DesktopClickTracker> = RefCell::new(DesktopClickTracker::default());
+}
 
 fn main() {
     unsafe {
@@ -113,11 +134,26 @@ fn main() {
     };
     app::set_main_hwnd(main_hwnd);
 
-    // ---- 部件管理器 ----
+    // ---- 部件管理器与网页壁纸管理器 ----
     let manager = WidgetManager::new(shared.clone());
-    let mut state = Box::new(app::AppState { manager });
+    let web_wallpaper = WebWallpaperManager::new();
+    let mut state = Box::new(app::AppState {
+        manager,
+        web_wallpaper,
+    });
     app::set_app_state(&mut state);
-    app::app_state().unwrap().manager.sync();
+    if let Some(st) = app::app_state() {
+        st.manager.sync();
+        st.web_wallpaper
+            .sync(&cfg.wallpaper, cfg.general.pause_when_fullscreen);
+        st.manager.raise_backdrops();
+        let rects = st.manager.collect_fence_backdrops();
+        st.web_wallpaper.sync_fence_backdrops(&rects);
+        update_web_mouse_timer(main_hwnd, st.web_wallpaper.has_active());
+    }
+    unsafe {
+        SetTimer(main_hwnd, TIMER_DESKTOP_DBLCLK, 50, None);
+    }
 
     // ---- 托盘 ----
     let _tray = match Tray::new() {
@@ -166,6 +202,7 @@ fn main() {
                     l.apply(wc, pfs);
                 }
             }
+            app::sync_web_wallpaper();
         }),
         set_taskbar_style: Box::new(move |style| {
             let mut tb_cfg = None;
@@ -201,7 +238,11 @@ fn main() {
 
     // ---- 优雅清理（恢复任务栏默认外观、销毁小部件、停止壁纸线程）----
     logger::log_info("DeskFX 退出");
+    unsafe {
+        let _ = KillTimer(main_hwnd, TIMER_DESKTOP_DBLCLK);
+    }
     if let Some(st) = app::app_state() {
+        st.web_wallpaper.shutdown();
         st.manager.shutdown();
     }
     if let Ok(mut slot) = wallpaper_slot.lock() {
@@ -211,6 +252,16 @@ fn main() {
     }
     taskbar_mgr.shutdown();
     app::save_config();
+}
+
+fn update_web_mouse_timer(hwnd: HWND, active: bool) {
+    unsafe {
+        if active {
+            SetTimer(hwnd, TIMER_WEB_MOUSE, 33, None);
+        } else {
+            let _ = KillTimer(hwnd, TIMER_WEB_MOUSE);
+        }
+    }
 }
 
 unsafe extern "system" fn main_wnd_proc(
@@ -225,5 +276,78 @@ unsafe extern "system" fn main_wnd_proc(
         }
         return LRESULT(0);
     }
+    if msg == app::WM_SYNC_WEB {
+        if let (Some(state), Some(shared)) = (app::app_state(), app::config()) {
+            if let Ok(cfg) = shared.lock() {
+                state
+                    .web_wallpaper
+                    .sync(&cfg.wallpaper, cfg.general.pause_when_fullscreen);
+                state.manager.raise_backdrops();
+                let rects = state.manager.collect_fence_backdrops();
+                state.web_wallpaper.sync_fence_backdrops(&rects);
+                update_web_mouse_timer(hwnd, state.web_wallpaper.has_active());
+            }
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_TIMER && wparam.0 == TIMER_WEB_MOUSE {
+        if let Some(state) = app::app_state() {
+            state.web_wallpaper.tick_mouse();
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_TIMER && wparam.0 == TIMER_DESKTOP_DBLCLK {
+        poll_desktop_blank_double_click();
+        return LRESULT(0);
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// 轻量检测双击桌面空白处（零全局鼠标钩子）：切换桌面图标与小部件一键隐藏/恢复。
+fn poll_desktop_blank_double_click() {
+    let is_down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+    let triggered = DESKTOP_CLICK.with(|cell| {
+        let mut st = cell.borrow_mut();
+        let rising = is_down && !st.was_down;
+        st.was_down = is_down;
+        if !rising {
+            return false;
+        }
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return false;
+        }
+        if !widget::desktop_icons::is_point_on_desktop_blank(pt) {
+            st.last_blank_click = None;
+            return false;
+        }
+        let now = Instant::now();
+        let dbl_ms = unsafe { GetDoubleClickTime() }.clamp(200, 800) as u64;
+        if let Some((prev_t, prev_pt)) = st.last_blank_click {
+            if now.duration_since(prev_t) <= Duration::from_millis(dbl_ms)
+                && (pt.x - prev_pt.x).abs() <= 10
+                && (pt.y - prev_pt.y).abs() <= 10
+            {
+                st.last_blank_click = None;
+                return true;
+            }
+        }
+        st.last_blank_click = Some((now, pt));
+        false
+    });
+
+    if triggered {
+        if let Some(state) = app::app_state() {
+            let next_hidden = !state.manager.is_quick_hidden();
+            widget::desktop_icons::set_desktop_icons_visible(!next_hidden);
+            state.manager.set_quick_hidden(next_hidden);
+            let rects = state.manager.collect_fence_backdrops();
+            state.web_wallpaper.sync_fence_backdrops(&rects);
+            logger::log_info(if next_hidden {
+                "双击桌面空白：已快速隐藏桌面图标与小部件"
+            } else {
+                "双击桌面空白：已恢复显示桌面图标与小部件"
+            });
+        }
+    }
 }

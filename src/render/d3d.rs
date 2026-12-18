@@ -10,20 +10,23 @@
 use std::ffi::c_void;
 
 use windows::core::PCSTR;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{BOOL, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
     D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
     D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, ID3DBlob, ID3DInclude,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID,
+    D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
+    D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
+    D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID,
     D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_SAMPLER_DESC, D3D11_TEXTURE2D_DESC,
-    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
+    D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_SAMPLER_DESC, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DYNAMIC,
+    D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8_UNORM,
@@ -92,6 +95,124 @@ float4 PSMain(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
 }
 "#;
 
+/// 像素着色器：纯色填充（用于按屏绘制纯色背景）。
+const PS_SOLID_SRC: &str = r#"
+cbuffer SolidCB : register(b0)
+{
+    float4 solidColor;
+};
+
+float4 PSMain(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+{
+    return solidColor;
+}
+"#;
+
+/// 像素着色器：鼠标滑过互动特效（0=水波涟漪, 1=流光拖尾, 2=星尘粒子）。
+const PS_EFFECT_SRC: &str = r#"
+cbuffer EffectCB : register(b0)
+{
+    float2 resolution;
+    uint effectKind;
+    uint pointCount;
+    float4 baseColor; // rgb + intensity
+    float4 pts[32];   // xy = pixel pos, z = age (0..1), w = radius/size
+};
+
+float4 PSMain(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET
+{
+    float2 p = pos.xy;
+    float3 accum = float3(0.0, 0.0, 0.0);
+    float alpha = 0.0;
+    float intensity = baseColor.a;
+
+    [loop]
+    for (uint i = 0; i < pointCount && i < 32; ++i)
+    {
+        float4 pt = pts[i];
+        float2 d = p - pt.xy;
+        float dist = length(d);
+        float age = saturate(pt.z);
+        float fade = (1.0 - age) * (1.0 - age);
+
+        if (effectKind == 0)
+        {
+            // 水波涟漪：双环扩散 + 柔和中心高光
+            float maxR = max(pt.w, 1.0);
+            float r = age * maxR;
+            float ringW = lerp(10.0, 26.0, age);
+            float ring1 = exp(-pow((dist - r) / ringW, 2.0));
+            float ring2 = exp(-pow((dist - r * 0.68) / (ringW * 0.75), 2.0)) * 0.55;
+            float core = exp(-dist * dist / (maxR * maxR * 0.08)) * (1.0 - age) * 0.35;
+            float contrib = (ring1 + ring2 + core) * fade * 0.72 * intensity;
+            float3 tint = lerp(baseColor.rgb, float3(1.0, 1.0, 1.0), ring1 * 0.35);
+            accum += tint * contrib;
+            alpha += contrib;
+        }
+        else if (effectKind == 1)
+        {
+            // 流光拖尾：丝滑径向光晕
+            float radius = max(pt.w, 1.0) * lerp(1.0, 0.45, age);
+            float g = exp(-(dist * dist) / (radius * radius * 0.55));
+            float core = exp(-(dist * dist) / (radius * radius * 0.09)) * 0.65;
+            float contrib = (g * 0.55 + core) * fade * 0.65 * intensity;
+            float3 tint = lerp(baseColor.rgb, float3(1.0, 1.0, 1.0), core * 0.55);
+            accum += tint * contrib;
+            alpha += contrib;
+        }
+        else
+        {
+            // 星尘粒子：四角星芒 + 柔和光点
+            float sz = max(pt.w, 1.0) * lerp(1.15, 0.35, age);
+            float2 ad = abs(d);
+            float core = exp(-(dist * dist) / (sz * sz * 0.45));
+            float crossX = exp(-ad.y / (sz * 0.22)) * exp(-ad.x / (sz * 2.1));
+            float crossY = exp(-ad.x / (sz * 0.22)) * exp(-ad.y / (sz * 2.1));
+            float star = (core + (crossX + crossY) * 0.48) * fade * 0.85 * intensity;
+            float3 tint = lerp(baseColor.rgb, float3(1.0, 1.0, 1.0), saturate(core * 0.75));
+            accum += tint * star;
+            alpha += star;
+        }
+    }
+
+    alpha = saturate(alpha);
+    if (alpha < 0.002) discard;
+    return float4(saturate(accum), alpha);
+}
+"#;
+
+/// 最大活跃鼠标特效点数（与 HLSL `pts[32]` 一致）。
+pub const MAX_EFFECT_POINTS: usize = 32;
+
+/// 鼠标特效着色器常量缓冲区（16 字节对齐）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MouseEffectUniform {
+    pub resolution: [f32; 2],
+    pub effect_kind: u32,
+    pub point_count: u32,
+    pub base_color: [f32; 4],
+    pub pts: [[f32; 4]; MAX_EFFECT_POINTS],
+}
+
+impl Default for MouseEffectUniform {
+    fn default() -> Self {
+        Self {
+            resolution: [1920.0, 1080.0],
+            effect_kind: 0,
+            point_count: 0,
+            base_color: [0.38, 0.65, 0.98, 0.8],
+            pts: [[0.0; 4]; MAX_EFFECT_POINTS],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SolidUniform {
+    color: [f32; 4],
+}
+
 /// 渲染器使用的帧数据。
 pub enum FrameData<'a> {
     /// NV12 帧
@@ -128,9 +249,14 @@ pub struct Renderer {
 
     ps_yuv: ID3D11PixelShader,
     ps_bgra: ID3D11PixelShader,
+    ps_solid: ID3D11PixelShader,
+    ps_effect: ID3D11PixelShader,
     vs: ID3D11VertexShader,
     sampler: ID3D11SamplerState,
     rasterizer: ID3D11RasterizerState,
+    blend_alpha: ID3D11BlendState,
+    solid_cb: ID3D11Buffer,
+    effect_cb: ID3D11Buffer,
 
     cur_width: u32,
     cur_height: u32,
@@ -157,6 +283,8 @@ impl Renderer {
             let vs = create_vertex_shader(&device, VS_SRC)?;
             let ps_yuv = create_pixel_shader(&device, PS_YUV_SRC)?;
             let ps_bgra = create_pixel_shader(&device, PS_BGRA_SRC)?;
+            let ps_solid = create_pixel_shader(&device, PS_SOLID_SRC)?;
+            let ps_effect = create_pixel_shader(&device, PS_EFFECT_SRC)?;
 
             // 双线性插值采样器，避免缩放锯齿
             let sampler_desc = D3D11_SAMPLER_DESC {
@@ -173,11 +301,12 @@ impl Renderer {
                 .map_err(|e| format!("CreateSamplerState: {e:?}"))?;
             let sampler = sampler.ok_or("采样器创建返回空")?;
 
-            // 禁用背面剔除，确保全屏三角形在任意驱动下稳定光栅化
+            // 禁用背面剔除并开启 Scissor 裁剪，确保多屏分区域 Fill 缩放互不越界
             let rast_desc = D3D11_RASTERIZER_DESC {
                 FillMode: D3D11_FILL_SOLID,
                 CullMode: D3D11_CULL_NONE,
-                DepthClipEnable: windows::Win32::Foundation::BOOL(1),
+                DepthClipEnable: BOOL(1),
+                ScissorEnable: BOOL(1),
                 ..Default::default()
             };
             let mut rasterizer: Option<ID3D11RasterizerState> = None;
@@ -185,6 +314,30 @@ impl Renderer {
                 .CreateRasterizerState(&rast_desc, Some(&mut rasterizer))
                 .map_err(|e| format!("CreateRasterizerState: {e:?}"))?;
             let rasterizer = rasterizer.ok_or("光栅化状态创建返回空")?;
+
+            // Alpha 混合状态（用于鼠标特效叠加层）
+            let mut blend_desc = D3D11_BLEND_DESC::default();
+            blend_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: BOOL(1),
+                SrcBlend: D3D11_BLEND_SRC_ALPHA,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            let mut blend_alpha: Option<ID3D11BlendState> = None;
+            device
+                .CreateBlendState(&blend_desc, Some(&mut blend_alpha))
+                .map_err(|e| format!("CreateBlendState: {e:?}"))?;
+            let blend_alpha = blend_alpha.ok_or("混合状态创建返回空")?;
+
+            let solid_cb = create_constant_buffer(&device, std::mem::size_of::<SolidUniform>() as u32)?;
+            let effect_cb = create_constant_buffer(
+                &device,
+                std::mem::size_of::<MouseEffectUniform>() as u32,
+            )?;
 
             let (y_texture, uv_texture, y_srv, uv_srv) = create_nv12_textures(&device, 2, 2)?;
             let (img_texture, img_srv) = create_bgra_texture(&device, 2, 2)?;
@@ -202,9 +355,14 @@ impl Renderer {
                 img_srv,
                 ps_yuv,
                 ps_bgra,
+                ps_solid,
+                ps_effect,
                 vs,
                 sampler,
                 rasterizer,
+                blend_alpha,
+                solid_cb,
+                effect_cb,
                 cur_width: width,
                 cur_height: height,
             })
@@ -241,30 +399,51 @@ impl Renderer {
         }
     }
 
-    /// 按缩放模式上传并绘制一帧。
-    pub fn draw(&mut self, frame: &FrameData<'_>, scale: ScaleMode) -> Result<(), String> {
+    /// 开始一帧渲染（绑定渲染目标并清屏）。
+    pub fn begin_frame(&mut self) -> Result<(), String> {
+        unsafe {
+            let rt = self.render_target.clone().ok_or("渲染目标未就绪")?;
+            self.context.OMSetRenderTargets(Some(&[Some(rt.clone())]), None);
+            self.context.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            self.context.RSSetState(&self.rasterizer);
+            self.context.ClearRenderTargetView(&rt, &[0.0, 0.0, 0.0, 1.0]);
+            self.context
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.context.IASetInputLayout(None);
+            self.context.VSSetShader(&self.vs, None);
+            Ok(())
+        }
+    }
+
+    /// 在指定目标区域内上传并绘制一帧（支持多屏独立裁切，互不越界）。
+    pub fn draw_region(
+        &mut self,
+        frame: &FrameData<'_>,
+        scale: ScaleMode,
+        dst: (i32, i32, u32, u32),
+    ) -> Result<(), String> {
         let (src_w, src_h) = match frame {
             FrameData::Nv12 { width, height, .. } | FrameData::Bgra { width, height, .. } => {
                 (*width, *height)
             }
         };
-        if src_w == 0 || src_h == 0 {
+        if src_w == 0 || src_h == 0 || dst.2 == 0 || dst.3 == 0 {
             return Ok(());
         }
 
         unsafe {
-            let viewport = compute_viewport(self.cur_width, self.cur_height, src_w, src_h, scale);
-            self.context.RSSetState(&self.rasterizer);
+            self.context.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            let mut viewport = compute_viewport(dst.2, dst.3, src_w, src_h, scale);
+            viewport.TopLeftX += dst.0 as f32;
+            viewport.TopLeftY += dst.1 as f32;
+            let scissor = RECT {
+                left: dst.0.max(0),
+                top: dst.1.max(0),
+                right: (dst.0 + dst.2 as i32).min(self.cur_width as i32),
+                bottom: (dst.1 + dst.3 as i32).min(self.cur_height as i32),
+            };
             self.context.RSSetViewports(Some(&[viewport]));
-
-            let rt = self.render_target.clone().ok_or("渲染目标未就绪")?;
-            self.context.OMSetRenderTargets(Some(&[Some(rt.clone())]), None);
-            self.context.ClearRenderTargetView(&rt, &[0.0, 0.0, 0.0, 1.0]);
-
-            self.context
-                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.context.IASetInputLayout(None);
-            self.context.VSSetShader(&self.vs, None);
+            self.context.RSSetScissorRects(Some(&[scissor]));
 
             match frame {
                 FrameData::Nv12 {
@@ -305,14 +484,55 @@ impl Renderer {
             self.context
                 .PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             self.context.Draw(3, 0);
-
-            let _ = self.swap_chain.Present(1, DXGI_PRESENT(0));
             Ok(())
         }
     }
 
-    /// 清屏为纯色（用于纯色壁纸模式）。
-    pub fn draw_solid(&mut self, argb: u32) {
+    /// 在指定目标区域绘制纯色背景。
+    pub fn draw_solid_region(&mut self, argb: u32, dst: (i32, i32, u32, u32)) {
+        if dst.2 == 0 || dst.3 == 0 {
+            return;
+        }
+        unsafe {
+            self.context.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            let viewport = D3D11_VIEWPORT {
+                TopLeftX: dst.0 as f32,
+                TopLeftY: dst.1 as f32,
+                Width: dst.2 as f32,
+                Height: dst.3 as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            let scissor = RECT {
+                left: dst.0.max(0),
+                top: dst.1.max(0),
+                right: (dst.0 + dst.2 as i32).min(self.cur_width as i32),
+                bottom: (dst.1 + dst.3 as i32).min(self.cur_height as i32),
+            };
+            self.context.RSSetViewports(Some(&[viewport]));
+            self.context.RSSetScissorRects(Some(&[scissor]));
+
+            let uniform = SolidUniform {
+                color: [
+                    ((argb >> 16) & 0xFF) as f32 / 255.0,
+                    ((argb >> 8) & 0xFF) as f32 / 255.0,
+                    (argb & 0xFF) as f32 / 255.0,
+                    1.0,
+                ],
+            };
+            upload_constant_buffer(&self.context, &self.solid_cb, &uniform);
+            self.context.PSSetShader(&self.ps_solid, None);
+            self.context
+                .PSSetConstantBuffers(0, Some(&[Some(self.solid_cb.clone())]));
+            self.context.Draw(3, 0);
+        }
+    }
+
+    /// 叠加绘制鼠标滑过特效层（透明混合在所有壁纸内容之上）。
+    pub fn draw_mouse_effect(&mut self, uniform: &MouseEffectUniform) {
+        if uniform.point_count == 0 {
+            return;
+        }
         unsafe {
             let viewport = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -322,15 +542,29 @@ impl Renderer {
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
-            self.context.RSSetViewports(Some(&[viewport]));
-            let Some(rt) = self.render_target.clone() else {
-                return;
+            let scissor = RECT {
+                left: 0,
+                top: 0,
+                right: self.cur_width as i32,
+                bottom: self.cur_height as i32,
             };
-            self.context.OMSetRenderTargets(Some(&[Some(rt.clone())]), None);
-            let r = ((argb >> 16) & 0xFF) as f32 / 255.0;
-            let g = ((argb >> 8) & 0xFF) as f32 / 255.0;
-            let b = (argb & 0xFF) as f32 / 255.0;
-            self.context.ClearRenderTargetView(&rt, &[r, g, b, 1.0]);
+            self.context.RSSetViewports(Some(&[viewport]));
+            self.context.RSSetScissorRects(Some(&[scissor]));
+            self.context
+                .OMSetBlendState(&self.blend_alpha, None, 0xFFFF_FFFF);
+
+            upload_constant_buffer(&self.context, &self.effect_cb, uniform);
+            self.context.PSSetShader(&self.ps_effect, None);
+            self.context
+                .PSSetConstantBuffers(0, Some(&[Some(self.effect_cb.clone())]));
+            self.context.Draw(3, 0);
+            self.context.OMSetBlendState(None, None, 0xFFFF_FFFF);
+        }
+    }
+
+    /// 提交当前帧到屏幕。
+    pub fn present(&mut self) {
+        unsafe {
             let _ = self.swap_chain.Present(1, DXGI_PRESENT(0));
         }
     }
@@ -668,6 +902,46 @@ fn upload_plane(
             }
         }
         context.Unmap(texture, 0);
+    }
+}
+
+fn create_constant_buffer(device: &ID3D11Device, byte_width: u32) -> Result<ID3D11Buffer, String> {
+    let aligned = (byte_width + 15) & !15;
+    let desc = D3D11_BUFFER_DESC {
+        ByteWidth: aligned,
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        MiscFlags: 0,
+        StructureByteStride: 0,
+    };
+    unsafe {
+        let mut buf: Option<ID3D11Buffer> = None;
+        device
+            .CreateBuffer(&desc, None, Some(&mut buf))
+            .map_err(|e| format!("创建常量缓冲区失败: {e:?}"))?;
+        buf.ok_or_else(|| "常量缓冲区创建返回空".to_string())
+    }
+}
+
+fn upload_constant_buffer<T: Copy>(
+    context: &ID3D11DeviceContext,
+    buffer: &ID3D11Buffer,
+    value: &T,
+) {
+    unsafe {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        if context
+            .Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
+            .is_ok()
+        {
+            std::ptr::copy_nonoverlapping(
+                value as *const T as *const u8,
+                mapped.pData as *mut u8,
+                std::mem::size_of::<T>(),
+            );
+            context.Unmap(buffer, 0);
+        }
     }
 }
 

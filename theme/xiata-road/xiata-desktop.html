@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>夏塔古道 · 动态桌面</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0d150e; }
+  #bg {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    z-index: 0;
+  }
+  #fx { position: fixed; inset: 0; z-index: 1; display: block; }
+  #vignette {
+    position: fixed; inset: 0; z-index: 2; pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 58%, rgba(0,0,0,0.32) 100%);
+  }
+</style>
+</head>
+<body>
+  <img id="bg" src="assets/bg.jpg" alt="夏塔古道">
+  <canvas id="fx"></canvas>
+  <div id="vignette"></div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('fx');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0;
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  // 晨光金 / 暖白 / 嫩绿 / 松绿 / 松针褐
+  const GOLD = [245, 227, 176];
+  const WARM = [255, 246, 224];
+  const LEAF = [183, 217, 168];
+  const PINE = [111, 158, 120];
+  const NEEDLE = [138, 111, 77];
+
+  const mouse = { x: -9999, y: -9999, active: false };
+  let needles = [], dust = [], trail = [], ripples = [], followers = [];
+
+  let traveled = 0, lastMove = 0, lastRipple = 0;
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+  function resize() {
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    initAmbient();
+    followers = [
+      { x: W / 2, y: H / 2, ease: 0.06, phase: 0,    color: GOLD, r: 2.6 },
+      { x: W / 2, y: H / 2, ease: 0.09, phase: 2.1,  color: LEAF, r: 2.0 },
+      { x: W / 2, y: H / 2, ease: 0.12, phase: 4.2,  color: WARM, r: 1.6 },
+    ];
+  }
+
+  function initAmbient() {
+    needles = []; dust = [];
+    const nN = Math.round((W * H) / 34000);
+    for (let i = 0; i < nN; i++) {
+      needles.push({
+        x: rand(0, W), y: rand(0, H),
+        r: rand(1.5, 3.5), vy: rand(0.2, 0.6),
+        sway: rand(0.4, 1.2), phase: rand(0, Math.PI * 2),
+        rot: rand(0, Math.PI * 2), vr: rand(-0.02, 0.02),
+        color: Math.random() < 0.5 ? NEEDLE : PINE,
+        alpha: rand(0.25, 0.5),
+      });
+    }
+    const nD = Math.round((W * H) / 40000);
+    for (let i = 0; i < nD; i++) {
+      dust.push({
+        x: rand(W * 0.25, W * 0.75), y: rand(H * 0.2, H * 0.9),
+        r: rand(0.8, 1.8), vy: rand(-0.25, -0.08),
+        drift: rand(0.1, 0.4), phase: rand(0, Math.PI * 2),
+        alpha: rand(0.15, 0.4),
+      });
+    }
+  }
+
+  function addTrail(x, y) {
+    trail.push({ x, y, life: 1 });
+    if (trail.length > 40) trail.shift();
+  }
+  function addRipple(x, y, now) {
+    ripples.push({ x, y, r: 6, life: 1, maxR: rand(70, 110) });
+    lastRipple = now;
+  }
+
+  function step(now) {
+    const t = now / 1000;
+    ctx.clearRect(0, 0, W, H);
+
+    // 飘落松针
+    for (const f of needles) {
+      f.y += f.vy;
+      f.x += Math.sin(t * f.sway + f.phase) * 0.4;
+      f.rot += f.vr;
+      if (f.y > H + 5) { f.y = -5; f.x = rand(0, W); }
+      if (f.x < 0) f.x = W; if (f.x > W) f.x = 0;
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.rotate(f.rot);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, f.r, f.r * 0.4, 0, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(f.color, f.alpha);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 光束浮尘
+    for (const d of dust) {
+      d.y += d.vy;
+      d.x += Math.sin(t * d.drift + d.phase) * 0.3;
+      if (d.y < -5) { d.y = H + 5; d.x = rand(W * 0.25, W * 0.75); }
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(GOLD, d.alpha * (0.7 + 0.3 * Math.sin(t + d.phase)));
+      ctx.fill();
+    }
+
+    if (mouse.active) {
+      if (now - lastMove > 700 && now - lastRipple > 900) addRipple(mouse.x, mouse.y, now);
+
+      // 指针柔光聚斑
+      const g = ctx.createRadialGradient(mouse.x, mouse.y, 0, mouse.x, mouse.y, 150);
+      g.addColorStop(0, rgba(WARM, 0.14));
+      g.addColorStop(0.4, rgba(GOLD, 0.06));
+      g.addColorStop(1, rgba(GOLD, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(mouse.x, mouse.y, 150, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 光带拖尾
+      for (let i = 1; i < trail.length; i++) {
+        const a = trail[i - 1], b = trail[i];
+        b.life -= 0.035;
+        if (b.life <= 0) continue;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineWidth = b.life * 2.4;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = rgba(i % 2 ? GOLD : LEAF, b.life * 0.3);
+        ctx.stroke();
+      }
+      trail = trail.filter(p => p.life > 0);
+    }
+
+    // 涟漪
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const r = ripples[i];
+      r.r += 1.3; r.life -= 0.016;
+      if (r.life <= 0 || r.r > r.maxR) { ripples.splice(i, 1); continue; }
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = rgba(WARM, r.life * 0.22);
+      ctx.stroke();
+    }
+
+    // 跟随光茧：三只滞后微光环绕鼠标
+    for (const f of followers) {
+      const tx = mouse.active ? mouse.x : f.x;
+      const ty = mouse.active ? mouse.y : f.y;
+      f.x += (tx - f.x) * f.ease;
+      f.y += (ty - f.y) * f.ease;
+      const ox = Math.cos(t * 1.6 + f.phase) * 7;
+      const oy = Math.sin(t * 1.6 + f.phase) * 7;
+      ctx.shadowColor = rgba(f.color, 0.8);
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(f.x + ox, f.y + oy, f.r, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(f.color, 0.85);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    requestAnimationFrame(step);
+  }
+
+  function onMove(x, y) {
+    const px = mouse.x, py = mouse.y;
+    mouse.x = x; mouse.y = y; mouse.active = true;
+    lastMove = performance.now();
+    if (px > -9000) {
+      traveled += Math.hypot(x - px, y - py);
+      if (traveled > 130) { addRipple(x, y, lastMove); traveled = 0; }
+    }
+    addTrail(x, y);
+  }
+
+  window.addEventListener('mousemove', e => onMove(e.clientX, e.clientY));
+  window.addEventListener('mouseleave', () => {
+    mouse.active = false; mouse.x = -9999; mouse.y = -9999;
+  });
+  window.addEventListener('touchmove', e => {
+    const tt = e.touches[0];
+    onMove(tt.clientX, tt.clientY);
+  }, { passive: true });
+
+  window.addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(step);
+})();
+</script>
+</body>
+</html>

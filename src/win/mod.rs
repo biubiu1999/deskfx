@@ -4,20 +4,22 @@
 //! 以及全屏/最大化窗口检测（供壁纸省电暂停与任务栏自动不透明使用）。
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    KEY_SET_VALUE, REG_SZ,
+    RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
-    SendMessageTimeoutW, GWL_EXSTYLE, GW_HWNDNEXT, SMTO_NORMAL, WS_EX_TOOLWINDOW,
+    DefWindowProcW, EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
+    IsZoomed, LoadIconW, LoadImageW, SendMessageTimeoutW, GWL_EXSTYLE, GW_HWNDNEXT, HICON,
+    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, SMTO_NORMAL, WS_EX_TOOLWINDOW,
 };
 
 /// 取当前进程模块句柄。
@@ -300,6 +302,294 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 
         let _ = RegCloseKey(hkey);
         res
+    }
+}
+
+/// 单个显示器的几何与标识信息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorInfo {
+    /// 显示器设备名（如 `\\.\DISPLAY1`）
+    pub device: String,
+    /// 展示序号（1-based，按从左到右、从上到下排序）
+    pub index: usize,
+    /// 是否为主显示器
+    pub is_primary: bool,
+    /// 虚拟桌面坐标系下的显示器矩形
+    pub rect: RECT,
+}
+
+impl MonitorInfo {
+    pub fn width(&self) -> i32 {
+        (self.rect.right - self.rect.left).max(1)
+    }
+
+    pub fn height(&self) -> i32 {
+        (self.rect.bottom - self.rect.top).max(1)
+    }
+
+    pub fn display_label(&self) -> String {
+        if self.is_primary {
+            format!(
+                "显示器 {}（主屏 {}×{}）",
+                self.index,
+                self.width(),
+                self.height()
+            )
+        } else {
+            format!("显示器 {}（{}×{}）", self.index, self.width(), self.height())
+        }
+    }
+}
+
+/// 枚举当前所有显示器，按左上角坐标稳定排序。
+pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+    unsafe extern "system" fn callback(
+        hmonitor: HMONITOR,
+        _hdc: HDC,
+        lprect: *mut RECT,
+        ldata: LPARAM,
+    ) -> BOOL {
+        let list = &mut *(ldata.0 as *mut Vec<MonitorInfo>);
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmonitor, &mut mi.monitorInfo as *mut MONITORINFO).as_bool() {
+            let device = from_wide(&mi.szDevice);
+            let rect = mi.monitorInfo.rcMonitor;
+            let is_primary = (mi.monitorInfo.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY = 1
+            list.push(MonitorInfo {
+                device,
+                index: 0,
+                is_primary,
+                rect,
+            });
+        } else if !lprect.is_null() {
+            list.push(MonitorInfo {
+                device: format!("DISPLAY{}", list.len() + 1),
+                index: 0,
+                is_primary: list.is_empty(),
+                rect: *lprect,
+            });
+        }
+        BOOL(1)
+    }
+
+    let mut list: Vec<MonitorInfo> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(callback),
+            LPARAM(&mut list as *mut Vec<MonitorInfo> as isize),
+        );
+    }
+    if list.is_empty() {
+        list.push(MonitorInfo {
+            device: "\\\\.\\DISPLAY1".to_string(),
+            index: 1,
+            is_primary: true,
+            rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+        });
+        return list;
+    }
+    list.sort_by(|a, b| {
+        a.rect
+            .left
+            .cmp(&b.rect.left)
+            .then(a.rect.top.cmp(&b.rect.top))
+            .then(a.device.cmp(&b.device))
+    });
+    for (i, m) in list.iter_mut().enumerate() {
+        m.index = i + 1;
+    }
+    list
+}
+
+/// 根据显示器列表计算虚拟桌面联合矩形 `(x, y, width, height)`。
+pub fn virtual_screen_rect_from_monitors(monitors: &[MonitorInfo]) -> (i32, i32, i32, i32) {
+    if monitors.is_empty() {
+        return (0, 0, 1920, 1080);
+    }
+    let mut left = i32::MAX;
+    let mut top = i32::MAX;
+    let mut right = i32::MIN;
+    let mut bottom = i32::MIN;
+    for m in monitors {
+        left = left.min(m.rect.left);
+        top = top.min(m.rect.top);
+        right = right.max(m.rect.right);
+        bottom = bottom.max(m.rect.bottom);
+    }
+    if right <= left || bottom <= top {
+        (0, 0, 1920, 1080)
+    } else {
+        (left, top, right - left, bottom - top)
+    }
+}
+
+/// 读取当前全局鼠标屏幕坐标。
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut pt).is_ok() {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+/// 检测指定显示器是否被任意可见的全屏或最大化窗口遮挡（不依赖焦点所在屏幕，多屏均可准确省电）。
+pub fn is_monitor_occluded(mon_rect: RECT) -> bool {
+    let mon_w = (mon_rect.right - mon_rect.left).max(1);
+    let mon_h = (mon_rect.bottom - mon_rect.top).max(1);
+    let mut occluded = false;
+    for_each_top_window(|hwnd| unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return true;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+            return true;
+        }
+        if is_cloaked(hwnd) || is_shell_or_self_window(hwnd) {
+            return true;
+        }
+        let Some(rect) = window_rect(hwnd) else {
+            return true;
+        };
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2;
+        if cx < mon_rect.left || cx >= mon_rect.right || cy < mon_rect.top || cy >= mon_rect.bottom
+        {
+            return true;
+        }
+        if IsZoomed(hwnd).as_bool() {
+            occluded = true;
+            return false;
+        }
+        let inter_w = (rect.right.min(mon_rect.right) - rect.left.max(mon_rect.left)).max(0);
+        let inter_h = (rect.bottom.min(mon_rect.bottom) - rect.top.max(mon_rect.top)).max(0);
+        if inter_w * 100 >= mon_w * 95 && inter_h * 100 >= mon_h * 92 {
+            occluded = true;
+            return false;
+        }
+        true
+    });
+    occluded
+}
+
+/// 查找承载桌面图标层（`SHELLDLL_DefView`）的宿主窗口（用于绑定小部件避免被 `Win+D` 收走）。
+pub fn find_desktop_icons_owner() -> Option<HWND> {
+    unsafe {
+        let mut owner = HWND(std::ptr::null_mut());
+        for_each_top_window(|hwnd| {
+            if class_name(hwnd) == "WorkerW"
+                && FindWindowExW(hwnd, None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok()
+            {
+                owner = hwnd;
+                return false;
+            }
+            true
+        });
+        if !owner.0.is_null() {
+            return Some(owner);
+        }
+        FindWindowW(w!("Progman"), PCWSTR::null()).ok()
+    }
+}
+
+/// 读取当前 Windows 桌面的图标像素尺寸（小=32，中=48，大=96），读取失败默认 48。
+pub fn desktop_icon_size() -> i32 {
+    unsafe {
+        let subkey = wide("Software\\Microsoft\\Windows\\Shell\\Bags\\1\\Desktop");
+        let val_name = wide("IconSize");
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return 48;
+        }
+        let mut val: u32 = 48;
+        let mut cb = std::mem::size_of::<u32>() as u32;
+        let mut ty = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(val_name.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut cb),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if ok && ty == REG_DWORD {
+            (val as i32).clamp(32, 96)
+        } else {
+            48
+        }
+    }
+}
+
+/// 设置系统桌面虚拟图标（如“此电脑”、“回收站”）是否在桌面上隐藏。
+pub fn set_system_desktop_icon_hidden(clsid: &str, hidden: bool) -> Result<(), String> {
+    unsafe {
+        let val: u32 = if hidden { 1 } else { 0 };
+        let bytes = val.to_le_bytes();
+        let val_name = wide(clsid);
+        for sub in [
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\ClassicStartMenu",
+        ] {
+            let sub_w = wide(sub);
+            let mut hkey = HKEY::default();
+            let status = RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(sub_w.as_ptr()), &mut hkey);
+            if status.is_ok() {
+                let _ = RegSetValueExW(
+                    hkey,
+                    PCWSTR(val_name.as_ptr()),
+                    0,
+                    REG_DWORD,
+                    Some(&bytes),
+                );
+                let _ = RegCloseKey(hkey);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 加载内嵌的应用图标（资源 ID = 1）；`size == 0` 时按系统默认图标尺寸加载。
+pub fn load_app_icon(size: i32) -> HICON {
+    unsafe {
+        let flags = if size == 0 {
+            LR_DEFAULTSIZE | LR_SHARED
+        } else {
+            LR_SHARED
+        };
+        if let Ok(handle) = LoadImageW(
+            module_instance(),
+            PCWSTR(1usize as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            flags,
+        ) {
+            if !handle.0.is_null() {
+                return HICON(handle.0);
+            }
+        }
+        LoadIconW(HINSTANCE(std::ptr::null_mut()), IDI_APPLICATION).unwrap_or_default()
     }
 }
 

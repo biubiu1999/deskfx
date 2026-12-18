@@ -4,6 +4,7 @@
 //! 所有字段均带 `#[serde(default)]`，保证旧版本配置文件缺失字段时仍可正常加载。
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::logger::log_warn;
@@ -16,6 +17,8 @@ pub enum WallpaperMode {
     Image,
     /// 视频动态壁纸（Media Foundation 解码）
     Video,
+    /// 本地 HTML 交互桌面壁纸（Edge WebView2）
+    Web,
     /// 纯色壁纸
     #[default]
     Solid,
@@ -34,10 +37,48 @@ pub enum ScaleMode {
     Stretch,
 }
 
-/// 壁纸配置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 鼠标滑过桌面的互动特效样式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MouseEffectKind {
+    /// 水波涟漪
+    #[default]
+    Ripple,
+    /// 流光拖尾
+    Glow,
+    /// 星尘粒子
+    Sparkle,
+}
+
+/// 鼠标滑过互动特效配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct WallpaperConfig {
+pub struct MouseEffectConfig {
+    /// 是否开启鼠标滑过特效
+    pub enabled: bool,
+    /// 特效样式
+    pub kind: MouseEffectKind,
+    /// 特效主色（ARGB）
+    pub color: u32,
+    /// 特效强度（0.2 - 1.5）
+    pub intensity: f32,
+}
+
+impl Default for MouseEffectConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kind: MouseEffectKind::Ripple,
+            color: 0xFF60_A5FA,
+            intensity: 0.8,
+        }
+    }
+}
+
+/// 单个显示器的壁纸源配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorWallpaperConfig {
     pub mode: WallpaperMode,
     /// 图片或视频文件路径
     pub path: String,
@@ -46,10 +87,48 @@ pub struct WallpaperConfig {
     pub scale: ScaleMode,
     /// 播放帧率上限（视频）
     pub fps: u32,
+    /// 视频播放倍速（0.25 - 2.0，1.0 为视频原速）
+    pub speed: f32,
     /// 是否手动暂停
     pub paused: bool,
-    /// 多显示器处理：true = 每个显示器独立播放，false = 拉伸铺满虚拟桌面
+}
+
+impl Default for MonitorWallpaperConfig {
+    fn default() -> Self {
+        Self {
+            mode: WallpaperMode::Solid,
+            path: String::new(),
+            color: 0xFF181A20,
+            scale: ScaleMode::Fill,
+            fps: 30,
+            speed: 1.0,
+            paused: false,
+        }
+    }
+}
+
+/// 壁纸配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WallpaperConfig {
+    pub mode: WallpaperMode,
+    /// 默认图片或视频文件路径
+    pub path: String,
+    /// 默认纯色模式的颜色（ARGB）
+    pub color: u32,
+    pub scale: ScaleMode,
+    /// 默认播放帧率上限（视频）
+    pub fps: u32,
+    /// 默认视频播放倍速（0.25 - 2.0，1.0 为视频原速）
+    pub speed: f32,
+    /// 是否手动暂停
+    pub paused: bool,
+    /// 多显示器处理：true = 每个显示器独立适配/播放，false = 拉伸拼接铺满虚拟桌面
     pub per_monitor: bool,
+    /// 按显示器设备名（如 `\\.\DISPLAY1`）保存的独立壁纸覆盖配置
+    pub monitors: HashMap<String, MonitorWallpaperConfig>,
+    /// 鼠标滑过桌面特效配置
+    pub mouse_effect: MouseEffectConfig,
 }
 
 impl Default for WallpaperConfig {
@@ -60,8 +139,39 @@ impl Default for WallpaperConfig {
             color: 0xFF181A20,
             scale: ScaleMode::Fill,
             fps: 30,
+            speed: 1.0,
             paused: false,
             per_monitor: true,
+            monitors: HashMap::new(),
+            mouse_effect: MouseEffectConfig::default(),
+        }
+    }
+}
+
+impl WallpaperConfig {
+    /// 获取默认壁纸源配置。
+    pub fn default_source(&self) -> MonitorWallpaperConfig {
+        MonitorWallpaperConfig {
+            mode: self.mode,
+            path: self.path.clone(),
+            color: self.color,
+            scale: self.scale,
+            fps: self.fps,
+            speed: self.speed,
+            paused: self.paused,
+        }
+    }
+
+    /// 获取指定显示器实际生效的壁纸源配置（有独立配置则优先使用，否则回退默认）。
+    pub fn effective_for_monitor(&self, device: &str) -> MonitorWallpaperConfig {
+        if let Some(m) = self.monitors.get(device) {
+            let mut cfg = m.clone();
+            if self.paused {
+                cfg.paused = true;
+            }
+            cfg
+        } else {
+            self.default_source()
         }
     }
 }
@@ -84,14 +194,6 @@ pub enum TaskbarStyle {
 }
 
 impl TaskbarStyle {
-    pub const ALL: [TaskbarStyle; 5] = [
-        TaskbarStyle::Normal,
-        TaskbarStyle::Clear,
-        TaskbarStyle::Blur,
-        TaskbarStyle::Acrylic,
-        TaskbarStyle::Opaque,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             TaskbarStyle::Normal => "系统默认",
@@ -141,16 +243,19 @@ pub enum WidgetKind {
     Calendar,
     /// 系统监控（CPU / 内存）
     Monitor,
-    /// 待办清单
+    /// 待办事项
     Todo,
     /// 天气
     Weather,
+    /// 常用文件夹快捷入口
+    Dirs,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 8] = [
+    pub const ALL: [WidgetKind; 9] = [
         WidgetKind::Note,
         WidgetKind::Folder,
+        WidgetKind::Dirs,
         WidgetKind::Clock,
         WidgetKind::AnalogClock,
         WidgetKind::Calendar,
@@ -164,11 +269,12 @@ impl WidgetKind {
         match self {
             WidgetKind::Note => "记事本",
             WidgetKind::Folder => "图标分类盒",
+            WidgetKind::Dirs => "文件夹",
             WidgetKind::Clock => "数字时钟",
             WidgetKind::AnalogClock => "模拟时钟",
             WidgetKind::Calendar => "日历",
             WidgetKind::Monitor => "系统监控",
-            WidgetKind::Todo => "待办清单",
+            WidgetKind::Todo => "待办事项",
             WidgetKind::Weather => "天气",
         }
     }
@@ -178,6 +284,7 @@ impl WidgetKind {
         match self {
             WidgetKind::Note => (280, 220),
             WidgetKind::Folder => (340, 240),
+            WidgetKind::Dirs => (310, 240),
             WidgetKind::Clock => (270, 96),
             WidgetKind::AnalogClock => (176, 176),
             WidgetKind::Calendar => (260, 232),
@@ -186,6 +293,17 @@ impl WidgetKind {
             WidgetKind::Weather => (240, 124),
         }
     }
+}
+
+/// 文件夹小工具的内容排列视图。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DirViewMode {
+    /// 图标网格视图
+    #[default]
+    Grid,
+    /// 列表视图
+    List,
 }
 
 /// 单个小部件的配置。
@@ -201,17 +319,25 @@ pub struct WidgetConfig {
     pub opacity: f32,
     /// 强调色（ARGB）
     pub accent: u32,
+    /// 自定义标题栏颜色（ARGB，0 表示默认配色）
+    pub header_color: u32,
+    /// 自定义边框颜色（ARGB，0 表示默认配色）
+    pub border_color: u32,
+    /// 自定义卡片/底板底色（ARGB，0 表示默认配色）
+    pub bg_color: u32,
     /// 是否置顶
     pub on_top: bool,
     /// 是否锁定位置（锁定后不可拖动）
     pub locked: bool,
-    /// 标题（用于记事本标题、图标分类盒名称）
+    /// 标题（用于记事本标题、图标分类盒名称、文件夹标题）
     pub title: String,
-    /// 记事本正文（仅 Note 使用）
+    /// 记事本正文（Note）或绑定的根目录路径（Dirs）
     pub note: String,
     /// 是否折叠（仅 Folder 使用）
     pub collapsed: bool,
-    /// 待办条目（Todo）或快捷方式/文件路径列表（Folder）
+    /// 文件夹小工具排列模式（Grid 图标 / List 列表）
+    pub dir_view: DirViewMode,
+    /// 待办条目（Todo）或分组框图标标识列表（Folder）
     pub items: Vec<String>,
     /// 待办完成状态（与 items 对应）
     pub done: Vec<bool>,
@@ -234,6 +360,32 @@ impl WidgetConfig {
                 Vec::new(),
             ),
             WidgetKind::Folder => ("常用工具".to_string(), String::new(), Vec::new(), Vec::new()),
+            WidgetKind::Dirs => {
+                let default_dir = std::env::var_os("USERPROFILE")
+                    .map(std::path::PathBuf::from)
+                    .and_then(|base| {
+                        for sub in ["Documents", "Downloads"] {
+                            let p = base.join(sub);
+                            if p.is_dir() {
+                                return Some(p);
+                            }
+                        }
+                        Some(base)
+                    })
+                    .unwrap_or_else(|| std::path::PathBuf::from("C:\\"));
+                let name = default_dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("文件夹")
+                    .to_string();
+                (
+                    name,
+                    default_dir.to_string_lossy().into_owned(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            }
             WidgetKind::Todo => (
                 String::new(),
                 String::new(),
@@ -250,11 +402,15 @@ impl WidgetConfig {
             h,
             opacity: 0.78,
             accent: 0xFF5B9BFF,
+            header_color: 0,
+            border_color: 0,
+            bg_color: 0,
             on_top: false,
             locked: false,
             title,
             note,
             collapsed: false,
+            dir_view: DirViewMode::Grid,
             items,
             done,
         }
