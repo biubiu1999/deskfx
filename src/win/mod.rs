@@ -446,10 +446,28 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
 
 /// 检测指定显示器是否被任意可见的全屏或最大化窗口遮挡（不依赖焦点所在屏幕，多屏均可准确省电）。
 pub fn is_monitor_occluded(mon_rect: RECT) -> bool {
+    // 前台焦点本身就在桌面（如 Win+D 显示桌面或点击桌面空白处），直接判定未遮挡
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.0.is_null() {
+        let fg_cls = class_name(fg);
+        if fg_cls == "Progman" || fg_cls == "WorkerW" {
+            return false;
+        }
+    }
+
     let mon_w = (mon_rect.right - mon_rect.left).max(1);
     let mon_h = (mon_rect.bottom - mon_rect.top).max(1);
     let mut occluded = false;
     for_each_top_window(|hwnd| unsafe {
+        // EnumWindows 按 Z-order 从上到下枚举：一旦扫描到桌面图标层（WorkerW/Progman），
+        // 其下方的全屏窗口此时被桌面盖在后面（例如 Win+D 切回桌面），立即停止枚举，不再误判遮挡。
+        let cls = class_name(hwnd);
+        if cls == "Progman"
+            || (cls == "WorkerW"
+                && FindWindowExW(hwnd, None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok())
+        {
+            return false;
+        }
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return true;
         }
@@ -508,6 +526,7 @@ pub fn find_desktop_icons_owner() -> Option<HWND> {
 ///
 /// 用来区分 Win10 与 Win11：`DWMWA_WINDOW_CORNER_PREFERENCE` 只有 Win11 才会真正生效，
 /// 而 Win10 上这个调用有时还会返回成功，所以不能靠返回值判断。`build >= 22000` 即 Win11。
+#[allow(dead_code)]
 pub fn windows_build() -> u32 {
     unsafe {
         let subkey = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");

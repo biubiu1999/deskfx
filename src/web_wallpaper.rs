@@ -582,12 +582,9 @@ border-radius:0 0 7px 7px;background:rgba(${{r}},${{g}},${{b}},${{a}});box-sizin
                 if new_occluded != slot.occluded {
                     slot.occluded = new_occluded;
                     if new_occluded {
+                        // 仅暂停动画与挂起内核省电，不再 SetIsVisible(false)，
+                        // 避免切回桌面瞬间或全屏程序在后台时桌面露出黑底。
                         inner.exec_js("window.__deskfxSetPaused&&window.__deskfxSetPaused(true)");
-                        if let Some(ctrl) = &inner.controller {
-                            unsafe {
-                                let _ = ctrl.SetIsVisible(false);
-                            }
-                        }
                         if let Some(wv) = &inner.webview {
                             unsafe {
                                 if let Ok(wv3) = wv.cast::<ICoreWebView2_3>() {
@@ -603,11 +600,6 @@ border-radius:0 0 7px 7px;background:rgba(${{r}},${{g}},${{b}},${{a}});box-sizin
                                 if let Ok(wv3) = wv.cast::<ICoreWebView2_3>() {
                                     let _ = wv3.Resume();
                                 }
-                            }
-                        }
-                        if let Some(ctrl) = &inner.controller {
-                            unsafe {
-                                let _ = ctrl.SetIsVisible(true);
                             }
                         }
                         inner.exec_js("window.__deskfxSetPaused&&window.__deskfxSetPaused(false)");

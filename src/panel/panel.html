@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DeskFX 设置</title>
+<style>
+  :root {
+    --bg-window: #f6f8fb;
+    --bg-sidebar: #eef2f7;
+    --bg-card: #ffffff;
+    --bg-input: #f8fafc;
+    --bg-pill: #e9eef5;
+    --bg-pill-active: #ffffff;
+    --bg-hover: rgba(15, 23, 42, 0.05);
+    --border-window: rgba(15, 23, 42, 0.12);
+    --border-card: rgba(15, 23, 42, 0.07);
+    --border-sep: rgba(15, 23, 42, 0.06);
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --accent: #3b82f6;
+    --accent-soft: rgba(59, 130, 246, 0.12);
+    --accent-border: rgba(59, 130, 246, 0.45);
+    --danger: #ef4444;
+    --danger-bg: rgba(239, 68, 68, 0.12);
+    --shadow-window: 0 12px 28px -4px rgba(15, 23, 42, 0.24), 0 2px 8px -2px rgba(15, 23, 42, 0.10);
+    --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
+    --toast-bg: #1e293b;
+    --toast-text: #f8fafc;
+    --radius-win: 16px;
+  }
+
+  html[data-theme="dark"] {
+    --bg-window: #131822;
+    --bg-sidebar: #0e131b;
+    --bg-card: #1a2130;
+    --bg-input: #111722;
+    --bg-pill: #111722;
+    --bg-pill-active: #253045;
+    --bg-hover: rgba(248, 250, 252, 0.06);
+    --border-window: rgba(248, 250, 252, 0.12);
+    --border-card: rgba(248, 250, 252, 0.07);
+    --border-sep: rgba(248, 250, 252, 0.06);
+    --text-primary: #f1f5f9;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --accent: #60a5fa;
+    --accent-soft: rgba(96, 165, 250, 0.16);
+    --accent-border: rgba(96, 165, 250, 0.50);
+    --danger: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.16);
+    --shadow-window: 0 14px 32px -4px rgba(0, 0, 0, 0.60), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.22);
+    --toast-bg: #273449;
+    --toast-text: #f8fafc;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+  }
+
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--text-primary);
+    padding: 14px;
+    user-select: none;
+  }
+
+  .app-window {
+    width: 100%;
+    height: 100%;
+    background: var(--bg-window);
+    border: 1px solid var(--border-window);
+    border-radius: var(--radius-win);
+    box-shadow: var(--shadow-window);
+    display: flex;
+    overflow: hidden;
+    position: relative;
+    transition: background 0.18s ease, border-color 0.18s ease;
+  }
+
+  .sidebar {
+    width: 200px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border-sep);
+    display: flex;
+    flex-direction: column;
+    padding: 16px 12px 14px;
+    transition: background 0.18s ease;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px 16px;
+    border-bottom: 1px solid var(--border-sep);
+    margin-bottom: 12px;
+    cursor: grab;
+  }
+
+  .brand-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(59, 130, 246, 0.30);
+    flex-shrink: 0;
+  }
+
+  .brand-title { font-size: 16px; font-weight: 700; line-height: 1.2; }
+  .brand-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+  .nav-list { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+
+  .nav-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.14s ease, color 0.14s ease;
+    text-align: left;
+  }
+
+  .nav-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .nav-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .nav-btn.active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+
+  .sidebar-footer {
+    padding: 10px 10px 2px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+
+  .titlebar {
+    height: 42px;
+    padding: 0 12px 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    cursor: grab;
+  }
+
+  .win-actions { display: flex; align-items: center; gap: 4px; }
+
+  .icon-btn {
+    width: 32px;
+    height: 28px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+
+  .icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .icon-btn.close:hover { background: var(--danger-bg); color: var(--danger); }
+
+  .content { flex: 1; overflow-y: auto; padding: 2px 24px 52px; }
+  .content::-webkit-scrollbar { width: 6px; }
+  .content::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 99px; }
+
+  .page-head { margin-bottom: 14px; }
+  .page-title { font-size: 20px; font-weight: 700; display: flex; align-items: center; gap: 9px; }
+  .page-title::before { content: ""; width: 3.5px; height: 18px; border-radius: 4px; background: var(--accent); }
+  .page-desc { font-size: 12.5px; color: var(--text-muted); margin-top: 4px; padding-left: 12.5px; }
+
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-card);
+    border-radius: 13px;
+    box-shadow: var(--shadow-card);
+    padding: 4px 18px;
+    margin-bottom: 12px;
+    transition: background 0.18s ease, border-color 0.18s ease;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border-sep);
+  }
+  .row:last-child { border-bottom: none; }
+
+  .row-label { min-width: 108px; }
+  .row-title { font-size: 13.5px; font-weight: 600; }
+  .row-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+
+  .row-ctrl {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    flex: 1;
+  }
+
+  .seg { display: inline-flex; background: var(--bg-pill); padding: 3px; border-radius: 9px; gap: 2px; }
+  .seg-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .seg-btn:hover { color: var(--text-primary); }
+  .seg-btn.active {
+    background: var(--bg-pill-active);
+    color: var(--accent);
+    border-color: var(--accent-border);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    font-weight: 600;
+  }
+
+  .btn {
+    border: 1px solid var(--border-card);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .btn:hover { border-color: var(--accent-border); color: var(--accent); }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { filter: brightness(1.08); color: #fff; }
+  .btn-danger { color: var(--danger); border-color: rgba(239, 68, 68, 0.25); }
+  .btn-danger:hover { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); }
+
+  .select, .input {
+    background: var(--bg-input);
+    border: 1px solid var(--border-card);
+    color: var(--text-primary);
+    font-size: 13px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    outline: none;
+  }
+  .select:focus, .input:focus { border-color: var(--accent); }
+  .input-path { flex: 1; min-width: 180px; font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; }
+
+  .switch { position: relative; width: 42px; height: 24px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 99px;
+    background: #cbd5e1;
+    cursor: pointer;
+    transition: background 0.18s ease;
+  }
+  html[data-theme="dark"] .switch-track { background: #334155; }
+  .switch-track::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+    transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .switch input:checked + .switch-track { background: var(--accent); }
+  .switch input:checked + .switch-track::after { transform: translateX(18px); }
+
+  .slider-wrap { display: flex; align-items: center; gap: 10px; min-width: 180px; flex: 1; max-width: 260px; }
+  input[type="range"] { -webkit-appearance: none; appearance: none; flex: 1; height: 6px; border-radius: 99px; background: var(--bg-pill); outline: none; cursor: pointer; }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid #fff;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.3);
+    cursor: pointer;
+  }
+  .slider-val { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-muted); min-width: 38px; text-align: right; }
+
+  .color-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-card);
+    border-radius: 8px;
+    padding: 3px 10px 3px 4px;
+  }
+  .color-wrap input[type="color"] { width: 24px; height: 24px; border: none; border-radius: 6px; background: transparent; cursor: pointer; padding: 0; }
+  .color-hex { font-size: 12px; font-family: Consolas, monospace; color: var(--text-secondary); }
+
+  .preview-box { margin: 12px 0; border-radius: 10px; overflow: hidden; position: relative; border: 1px solid var(--border-card); }
+  .fx-canvas { display: block; width: 100%; height: 88px; background: radial-gradient(circle at 25% 30%, #1e293b 0%, #0f172a 100%); cursor: crosshair; }
+  .fx-hint { position: absolute; right: 10px; bottom: 6px; font-size: 11px; color: rgba(248, 250, 252, 0.65); pointer-events: none; }
+
+  .tb-stage {
+    height: 92px;
+    background:
+      radial-gradient(circle at 18% 25%, rgba(96, 165, 250, 0.65), transparent 48%),
+      radial-gradient(circle at 80% 20%, rgba(167, 139, 250, 0.60), transparent 46%),
+      linear-gradient(135deg, #1e3a5f 0%, #3b5998 55%, #1d2b49 100%);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 8px;
+  }
+  .tb-bar {
+    height: 34px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.18);
+  }
+  .tb-icons { display: flex; align-items: center; gap: 8px; margin: 0 auto; }
+  .tb-ico { width: 17px; height: 17px; border-radius: 4px; background: rgba(241, 245, 249, 0.85); }
+  .tb-ico.accent { background: #60a5fa; }
+  .tb-clock { font-size: 11px; color: rgba(248, 250, 252, 0.9); font-variant-numeric: tabular-nums; }
+
+  .widget-list { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; max-height: 160px; overflow-y: auto; }
+  .widget-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border-card);
+    background: var(--bg-input);
+    cursor: pointer;
+  }
+  .widget-item.active { border-color: var(--accent-border); background: var(--accent-soft); }
+  .widget-meta { display: flex; align-items: center; gap: 10px; }
+  .widget-dot { width: 10px; height: 10px; border-radius: 50%; }
+  .widget-name { font-size: 13px; font-weight: 600; }
+  .widget-kind { font-size: 11px; color: var(--text-muted); }
+
+  .toast {
+    position: absolute;
+    left: calc(200px + (100% - 200px) / 2);
+    bottom: 14px;
+    transform: translate(-50%, 16px);
+    opacity: 0;
+    pointer-events: none;
+    background: var(--toast-bg);
+    color: var(--toast-text);
+    padding: 8px 16px;
+    border-radius: 99px;
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.25);
+    transition: opacity 0.20s ease, transform 0.20s cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 30;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="app-window">
+    <aside class="sidebar">
+      <div class="brand" data-drag="true">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="3"></rect>
+            <path d="M8 21h8M12 17v4"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">DeskFX</div>
+          <div class="brand-sub">桌面美学工作室</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-btn active" data-tab="wallpaper">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m7 14 3-3 3 3 4-4 2 2"/></svg>
+          动态壁纸
+        </button>
+        <button class="nav-btn" data-tab="mouse">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+          鼠标互动
+        </button>
+        <button class="nav-btn" data-tab="taskbar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 15h20"/></svg>
+          任务栏美化
+        </button>
+        <button class="nav-btn" data-tab="widgets">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          桌面小部件
+        </button>
+        <button class="nav-btn" data-tab="general">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          常规设置
+        </button>
+      </nav>
+
+      <div class="sidebar-footer"><span>DeskFX v0.1.0</span></div>
+    </aside>
+
+    <section class="main">
+      <header class="titlebar" data-drag="true">
+        <div class="win-actions">
+          <button class="icon-btn" id="quickThemeBtn" title="切换浅色/深色">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <button class="icon-btn" id="minBtn" title="最小化">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
+          </button>
+          <button class="icon-btn close" id="closeBtn" title="关闭">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- Tab 0: 动态壁纸 -->
+        <div class="tab-pane active" id="pane-wallpaper">
+          <div class="page-head">
+            <div class="page-title">动态壁纸</div>
+            <div class="page-desc">支持按显示器独立指定图片、视频、HTML 交互网页或纯色，精准同步原速并可调倍速</div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-label"><div class="row-title">目标显示器</div></div>
+              <div class="row-ctrl">
+                <select class="select" id="monitorSel" style="flex:1;max-width:310px"></select>
+                <button class="btn" id="resetMonBtn">恢复默认</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">
+                <div class="row-title">按显示器独立适配壁纸</div>
+                <div class="row-sub">避免单个视频跨屏拉伸，可为每块屏单独指定壁纸</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="perMonitorChk" /><span class="switch-track"></span></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <div class="row-label"><div class="row-title">壁纸类型</div></div>
+              <div class="row-ctrl">
+                <div class="seg" id="wallModeSeg">
+                  <button class="seg-btn" data-val="image">图片</button>
+                  <button class="seg-btn" data-val="video">视频</button>
+                  <button class="seg-btn" data-val="web">网页</button>
+                  <button class="seg-btn" data-val="solid">纯色</button>
+                </div>
+              </div>
+            </div>
+            <div class="row" id="rowScale">
+              <div class="row-label"><div class="row-title">缩放方式</div></div>
+              <div class="row-ctrl">
+                <div class="seg" id="wallScaleSeg">
+                  <button class="seg-btn" data-val="fill">填满</button>
+                  <button class="seg-btn" data-val="fit">适应</button>
+                  <button class="seg-btn" data-val="stretch">拉伸</button>
+                </div>
+              </div>
+            </div>
+            <div class="row" id="rowPath">
+              <div class="row-label"><div class="row-title">媒体文件</div></div>
+              <div class="row-ctrl">
+                <input class="input input-path" id="wallPathInput" />
+                <button class="btn" id="browseWallBtn">浏览...</button>
+              </div>
+            </div>
+            <div class="row hidden" id="rowSolidColor">
+              <div class="row-label"><div class="row-title">纯色背景</div></div>
+              <div class="row-ctrl">
+                <label class="color-wrap">
+                  <input type="color" id="wallColorInput" value="#181a20" />
+                  <span class="color-hex" id="wallColorHex">#181A20</span>
+                </label>
+              </div>
+            </div>
+            <div class="row hidden" id="rowSpeed">
+              <div class="row-label"><div class="row-title">播放倍速</div></div>
+              <div class="row-ctrl">
+                <div class="seg" id="wallSpeedSeg">
+                  <button class="seg-btn" data-val="0.5">0.5x</button>
+                  <button class="seg-btn" data-val="1">1.0x</button>
+                  <button class="seg-btn" data-val="1.5">1.5x</button>
+                  <button class="seg-btn" data-val="2">2.0x</button>
+                </div>
+              </div>
+            </div>
+            <div class="row hidden" id="rowFps">
+              <div class="row-label"><div class="row-title">帧率上限</div></div>
+              <div class="row-ctrl">
+                <div class="seg" id="wallFpsSeg">
+                  <button class="seg-btn" data-val="30">30 FPS</button>
+                  <button class="seg-btn" data-val="60">60 FPS</button>
+                </div>
+              </div>
+            </div>
+            <div class="row hidden" id="rowPauseFs">
+              <div class="row-label">
+                <div class="row-title">全屏应用时暂停视频解码</div>
+                <div class="row-sub">玩游戏或看全屏视频时自动降低 CPU/GPU 占用</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="pauseFsChk" /><span class="switch-track"></span></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 1: 鼠标互动 -->
+        <div class="tab-pane" id="pane-mouse">
+          <div class="page-head">
+            <div class="page-title">鼠标互动</div>
+            <div class="page-desc">鼠标滑过桌面壁纸时的柔和动态响应，支持实时预览</div>
+          </div>
+          <div class="card">
+            <div class="row">
+              <div class="row-label"><div class="row-title">启用桌面鼠标特效</div></div>
+              <label class="switch"><input type="checkbox" id="fxEnabledChk" /><span class="switch-track"></span></label>
+            </div>
+          </div>
+          <div class="card">
+            <div class="preview-box">
+              <canvas class="fx-canvas" id="fxCanvas" width="560" height="88"></canvas>
+              <span class="fx-hint">在此区域移动鼠标体验实时特效</span>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">特效样式</div></div>
+              <div class="row-ctrl">
+                <div class="seg" id="fxKindSeg">
+                  <button class="seg-btn" data-val="ripple">水波涟漪</button>
+                  <button class="seg-btn" data-val="glow">流光拖尾</button>
+                  <button class="seg-btn" data-val="sparkle">星尘粒子</button>
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">特效主色</div></div>
+              <div class="row-ctrl">
+                <label class="color-wrap">
+                  <input type="color" id="fxColorInput" value="#60a5fa" />
+                  <span class="color-hex" id="fxColorHex">#60A5FA</span>
+                </label>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">视觉强度</div></div>
+              <div class="row-ctrl">
+                <div class="slider-wrap">
+                  <input type="range" id="fxIntensityRange" min="20" max="150" value="80" />
+                  <span class="slider-val" id="fxIntensityVal">0.8x</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: 任务栏美化 -->
+        <div class="tab-pane" id="pane-taskbar">
+          <div class="page-head">
+            <div class="page-title">任务栏美化</div>
+            <div class="page-desc">实时预览全透明、磨砂模糊、亚克力与自定义色调任务栏效果</div>
+          </div>
+          <div class="card">
+            <div class="preview-box">
+              <div class="tb-stage">
+                <div class="tb-bar" id="tbPreviewBar">
+                  <div style="width:36px"></div>
+                  <div class="tb-icons">
+                    <span class="tb-ico"></span><span class="tb-ico"></span>
+                    <span class="tb-ico accent"></span><span class="tb-ico"></span>
+                    <span class="tb-ico"></span><span class="tb-ico"></span>
+                  </div>
+                  <span class="tb-clock">14:20</span>
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">任务栏风格</div></div>
+              <div class="row-ctrl">
+                <div class="seg" id="tbStyleSeg">
+                  <button class="seg-btn" data-val="normal">系统默认</button>
+                  <button class="seg-btn" data-val="clear">全透明</button>
+                  <button class="seg-btn" data-val="blur">磨砂</button>
+                  <button class="seg-btn" data-val="acrylic">亚克力</button>
+                  <button class="seg-btn" data-val="opaque">纯色</button>
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">叠加色调</div></div>
+              <div class="row-ctrl">
+                <label class="color-wrap">
+                  <input type="color" id="tbColorInput" value="#181a20" />
+                  <span class="color-hex" id="tbColorHex">#181A20</span>
+                </label>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">不透明度</div></div>
+              <div class="row-ctrl">
+                <div class="slider-wrap">
+                  <input type="range" id="tbAlphaRange" min="0" max="100" value="50" />
+                  <span class="slider-val" id="tbAlphaVal">50%</span>
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">
+                <div class="row-title">最大化窗口时自动不透明</div>
+                <div class="row-sub">防止浅色应用全屏时任务栏图标看不清</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="tbMaxOpaqueChk" /><span class="switch-track"></span></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: 桌面小部件 -->
+        <div class="tab-pane" id="pane-widgets">
+          <div class="page-head">
+            <div class="page-title">桌面小部件</div>
+            <div class="page-desc">管理桌面时钟、待办清单、记事本与分类盒，支持一键统一配色</div>
+          </div>
+          <div class="card">
+            <div class="row" style="padding-bottom:8px">
+              <div class="row-label"><div class="row-title">已添加小部件</div></div>
+              <div class="row-ctrl">
+                <select class="select" id="addWidgetKindSel">
+                  <option value="clock">数字时钟</option>
+                  <option value="analog_clock">模拟时钟</option>
+                  <option value="calendar">日历</option>
+                  <option value="monitor">系统监控</option>
+                  <option value="todo">待办事项</option>
+                  <option value="weather">天气</option>
+                  <option value="note">记事本</option>
+                  <option value="folder">图标分类盒</option>
+                  <option value="dirs">文件夹</option>
+                </select>
+                <button class="btn btn-primary" id="addWidgetBtn">+ 添加</button>
+              </div>
+            </div>
+            <div class="widget-list" id="widgetList"></div>
+          </div>
+          <div class="card hidden" id="widgetEditorCard">
+            <div class="row">
+              <div class="row-label"><div class="row-title" id="widgetFieldLabel">标题 / 内容</div></div>
+              <div class="row-ctrl">
+                <input class="input" id="widgetTitleInput" style="flex:1" />
+                <button class="btn btn-danger" id="delWidgetBtn">移除</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">强调色与不透明度</div></div>
+              <div class="row-ctrl">
+                <label class="color-wrap">
+                  <input type="color" id="widgetAccentInput" value="#3b82f6" />
+                  <span class="color-hex" id="widgetAccentHex">#3B82F6</span>
+                </label>
+                <div class="slider-wrap" style="max-width:180px">
+                  <input type="range" id="widgetOpacityRange" min="15" max="100" value="78" />
+                  <span class="slider-val" id="widgetOpacityVal">78%</span>
+                </div>
+                <button class="btn" id="applyAllWidgetsBtn">应用到全部</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: 常规设置 -->
+        <div class="tab-pane" id="pane-general">
+          <div class="page-head">
+            <div class="page-title">常规设置</div>
+            <div class="page-desc">界面主题与系统托盘行为设置</div>
+          </div>
+          <div class="card">
+            <div class="row">
+              <div class="row-label"><div class="row-title">界面主题</div></div>
+              <div class="row-ctrl">
+                <div class="seg" id="themeSeg">
+                  <button class="seg-btn" data-val="light">浅色</button>
+                  <button class="seg-btn" data-val="dark">深色</button>
+                </div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">开机自动启动</div></div>
+              <label class="switch"><input type="checkbox" id="autostartChk" /><span class="switch-track"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">启动时静默收进托盘</div></div>
+              <label class="switch"><input type="checkbox" id="startMinChk" /><span class="switch-track"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-label"><div class="row-title">关闭窗口时收进系统托盘</div></div>
+              <label class="switch"><input type="checkbox" id="closeTrayChk" /><span class="switch-track"></span></label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="toast" id="toast" role="status" aria-live="polite">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+        <span id="toastText">已应用更改</span>
+      </div>
+    </section>
+  </div>
+
+<script>
+(() => {
+  const kindLabels = {
+    clock: "数字时钟", analog_clock: "模拟时钟", calendar: "日历",
+    monitor: "系统监控", todo: "待办事项", weather: "天气",
+    note: "记事本", folder: "图标分类盒", dirs: "文件夹"
+  };
+
+  let cfg = null;
+  let monitors = [];
+  let selectedMon = "__all__";
+  let selectedWidgetIdx = 0;
+
+  function argbToHex(argb) {
+    const rgb = (Number(argb) >>> 0) & 0x00ffffff;
+    return "#" + rgb.toString(16).padStart(6, "0");
+  }
+  function hexToArgb(hex, alpha = 255) {
+    const rgb = parseInt(hex.replace("#", ""), 16) & 0x00ffffff;
+    return (((alpha & 0xff) << 24) | rgb) >>> 0;
+  }
+  function hexToRgb(hex) {
+    const n = parseInt(hex.replace("#", ""), 16) || 0;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function post(type, payload = {}) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(JSON.stringify({ type, payload }));
+    }
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    if (!msg) return;
+    document.getElementById("toastText").textContent = msg;
+    const t = document.getElementById("toast");
+    t.classList.add("show");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove("show"), 1800);
+  }
+
+  let applyTimer = null;
+  function commitConfig(toastMsg, immediate = false) {
+    if (!cfg) return;
+    if (toastMsg) showToast(toastMsg);
+    if (applyTimer) clearTimeout(applyTimer);
+    if (immediate) {
+      post("apply_config", cfg);
+    } else {
+      applyTimer = setTimeout(() => post("apply_config", cfg), 120);
+    }
+  }
+
+  function currentWallSource() {
+    if (selectedMon === "__all__") return cfg.wallpaper;
+    if (!cfg.wallpaper.monitors[selectedMon]) {
+      cfg.wallpaper.monitors[selectedMon] = {
+        mode: cfg.wallpaper.mode,
+        path: cfg.wallpaper.path,
+        color: cfg.wallpaper.color,
+        scale: cfg.wallpaper.scale,
+        fps: cfg.wallpaper.fps,
+        speed: cfg.wallpaper.speed,
+        paused: cfg.wallpaper.paused
+      };
+    }
+    return cfg.wallpaper.monitors[selectedMon];
+  }
+
+  function peekWallSource() {
+    if (selectedMon !== "__all__" && cfg.wallpaper.monitors[selectedMon]) {
+      return cfg.wallpaper.monitors[selectedMon];
+    }
+    return cfg.wallpaper;
+  }
+
+  function setSeg(id, val) {
+    document.querySelectorAll(`#${id} .seg-btn`).forEach((b) => {
+      b.classList.toggle("active", b.dataset.val === String(val));
+    });
+  }
+  function bindSeg(id, fn) {
+    document.getElementById(id).addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn || !cfg) return;
+      setSeg(id, btn.dataset.val);
+      fn(btn.dataset.val);
+    });
+  }
+
+  function renderMonitors() {
+    const sel = document.getElementById("monitorSel");
+    sel.innerHTML = "";
+    const optAll = document.createElement("option");
+    optAll.value = "__all__";
+    optAll.textContent = "全部显示器（默认规则）";
+    sel.appendChild(optAll);
+    monitors.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m.device;
+      const custom = cfg && cfg.wallpaper.monitors && cfg.wallpaper.monitors[m.device] ? " [已自定义]" : "";
+      opt.textContent = m.label + custom;
+      sel.appendChild(opt);
+    });
+    sel.value = selectedMon;
+  }
+
+  function renderWallpaper() {
+    const src = peekWallSource();
+    setSeg("wallModeSeg", src.mode);
+    setSeg("wallScaleSeg", src.scale);
+    setSeg("wallSpeedSeg", src.speed);
+    setSeg("wallFpsSeg", src.fps);
+    document.getElementById("perMonitorChk").checked = !!cfg.wallpaper.per_monitor;
+    document.getElementById("pauseFsChk").checked = !!cfg.general.pause_when_fullscreen;
+    document.getElementById("wallPathInput").value = src.path || "";
+    const col = argbToHex(src.color);
+    document.getElementById("wallColorInput").value = col;
+    document.getElementById("wallColorHex").textContent = col.toUpperCase();
+
+    const isSolid = src.mode === "solid";
+    const isVideo = src.mode === "video";
+    const isWeb = src.mode === "web";
+    document.getElementById("rowScale").classList.toggle("hidden", isSolid || isWeb);
+    document.getElementById("rowPath").classList.toggle("hidden", isSolid);
+    document.getElementById("rowSolidColor").classList.toggle("hidden", !isSolid);
+    document.getElementById("rowSpeed").classList.toggle("hidden", !isVideo);
+    document.getElementById("rowFps").classList.toggle("hidden", !(isVideo || isWeb));
+    document.getElementById("rowPauseFs").classList.toggle("hidden", !isVideo);
+  }
+
+  function renderMouse() {
+    const fx = cfg.wallpaper.mouse_effect;
+    document.getElementById("fxEnabledChk").checked = !!fx.enabled;
+    setSeg("fxKindSeg", fx.kind);
+    const col = argbToHex(fx.color);
+    document.getElementById("fxColorInput").value = col;
+    document.getElementById("fxColorHex").textContent = col.toUpperCase();
+    const v = Math.round((fx.intensity || 0.8) * 100);
+    document.getElementById("fxIntensityRange").value = v;
+    document.getElementById("fxIntensityVal").textContent = `${(v / 100).toFixed(1)}x`;
+  }
+
+  function renderTaskbar() {
+    const tb = cfg.taskbar;
+    setSeg("tbStyleSeg", tb.style);
+    const col = argbToHex(tb.color);
+    const alphaPct = Math.round((((tb.color >>> 24) & 0xff) / 255) * 100);
+    document.getElementById("tbColorInput").value = col;
+    document.getElementById("tbColorHex").textContent = col.toUpperCase();
+    document.getElementById("tbAlphaRange").value = alphaPct;
+    document.getElementById("tbAlphaVal").textContent = `${alphaPct}%`;
+    document.getElementById("tbMaxOpaqueChk").checked = !!tb.opaque_when_maximized;
+
+    const bar = document.getElementById("tbPreviewBar");
+    const [r, g, b] = hexToRgb(col);
+    const a = alphaPct / 100;
+    if (tb.style === "normal") {
+      bar.style.background = "rgba(28, 34, 46, 0.92)";
+      bar.style.backdropFilter = "none";
+    } else if (tb.style === "clear") {
+      bar.style.background = `rgba(${r},${g},${b},${(a * 0.35).toFixed(2)})`;
+      bar.style.backdropFilter = "none";
+    } else if (tb.style === "blur") {
+      bar.style.background = `rgba(${r},${g},${b},${(a * 0.65).toFixed(2)})`;
+      bar.style.backdropFilter = "blur(8px)";
+    } else if (tb.style === "acrylic") {
+      bar.style.background = `rgba(${r},${g},${b},${(a * 0.72).toFixed(2)})`;
+      bar.style.backdropFilter = "blur(14px) saturate(160%)";
+    } else {
+      bar.style.background = `rgb(${r},${g},${b})`;
+      bar.style.backdropFilter = "none";
+    }
+  }
+
+  function renderWidgets() {
+    const list = document.getElementById("widgetList");
+    list.innerHTML = "";
+    const widgets = cfg.widgets || [];
+    if (selectedWidgetIdx >= widgets.length) selectedWidgetIdx = Math.max(0, widgets.length - 1);
+
+    widgets.forEach((w, idx) => {
+      const item = document.createElement("div");
+      item.className = `widget-item${idx === selectedWidgetIdx ? " active" : ""}`;
+      const accentHex = argbToHex(w.accent);
+      const label = kindLabels[w.kind] || w.kind;
+      const name = w.title || label;
+      const opPct = Math.round((w.opacity || 0.75) * 100);
+      item.innerHTML = `
+        <div class="widget-meta">
+          <span class="widget-dot" style="background:${accentHex}"></span>
+          <div>
+            <div class="widget-name">${name}</div>
+            <div class="widget-kind">${label} · 不透明度 ${opPct}%</div>
+          </div>
+        </div>
+        <button class="btn" data-toggle="${idx}" style="padding:4px 10px;font-size:12px">${w.hidden ? "已隐藏" : "显示中"}</button>
+      `;
+      item.addEventListener("click", (e) => {
+        if (e.target.closest("[data-toggle]")) {
+          w.hidden = !w.hidden;
+          renderWidgets();
+          commitConfig(w.hidden ? `已隐藏「${label}」` : `已重新显示「${label}」`, true);
+          return;
+        }
+        selectedWidgetIdx = idx;
+        renderWidgets();
+      });
+      list.appendChild(item);
+    });
+
+    const card = document.getElementById("widgetEditorCard");
+    const sel = widgets[selectedWidgetIdx];
+    if (!sel) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const fieldVal = sel.kind === "dirs" ? (sel.note || "")
+      : sel.kind === "todo" ? (sel.items || []).join("；")
+      : (sel.title || "");
+    document.getElementById("widgetFieldLabel").textContent =
+      sel.kind === "dirs" ? "绑定目录" : sel.kind === "todo" ? "待办（分号分隔）" : "标题";
+    document.getElementById("widgetTitleInput").value = fieldVal;
+    const acc = argbToHex(sel.accent);
+    document.getElementById("widgetAccentInput").value = acc;
+    document.getElementById("widgetAccentHex").textContent = acc.toUpperCase();
+    const opPct = Math.round((sel.opacity || 0.75) * 100);
+    document.getElementById("widgetOpacityRange").value = opPct;
+    document.getElementById("widgetOpacityVal").textContent = `${opPct}%`;
+  }
+
+  function renderGeneral() {
+    const theme = cfg.general.ui_theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", theme);
+    setSeg("themeSeg", theme);
+    document.getElementById("autostartChk").checked = !!cfg.general.autostart;
+    document.getElementById("startMinChk").checked = !!cfg.general.start_minimized;
+    document.getElementById("closeTrayChk").checked = !!cfg.general.close_to_tray;
+  }
+
+  function renderAll() {
+    if (!cfg) return;
+    renderMonitors();
+    renderWallpaper();
+    renderMouse();
+    renderTaskbar();
+    renderWidgets();
+    renderGeneral();
+  }
+
+  // Rust -> JS 入口
+  window.__deskfx_sync = (data) => {
+    if (!data) return;
+    if (data.config) cfg = data.config;
+    if (data.monitors) monitors = data.monitors;
+    renderAll();
+  };
+  window.__deskfx_set_theme = (light) => {
+    if (cfg) cfg.general.ui_theme = light ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
+    setSeg("themeSeg", light ? "light" : "dark");
+  };
+  window.__deskfx_set_path = (path) => {
+    if (!cfg || !path) return;
+    const src = currentWallSource();
+    src.path = path;
+    renderMonitors();
+    renderWallpaper();
+    commitConfig("已选择壁纸文件", true);
+  };
+
+  // 导航
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.tab;
+      document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${tab}`));
+    });
+  });
+
+  // 窗口拖拽 / 最小化 / 关闭
+  document.querySelectorAll("[data-drag='true']").forEach((el) => {
+    el.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.target.closest("button")) return;
+      post("window_drag");
+    });
+  });
+  document.getElementById("minBtn").addEventListener("click", () => post("window_minimize"));
+  document.getElementById("closeBtn").addEventListener("click", () => post("window_close"));
+  document.getElementById("quickThemeBtn").addEventListener("click", () => {
+    if (!cfg) return;
+    const next = cfg.general.ui_theme === "light" ? "dark" : "light";
+    cfg.general.ui_theme = next;
+    renderGeneral();
+    commitConfig(next === "light" ? "已切换为浅色主题" : "已切换为深色主题", true);
+  });
+
+  // Tab 0 绑定
+  document.getElementById("monitorSel").addEventListener("change", (e) => {
+    selectedMon = e.target.value;
+    renderWallpaper();
+  });
+  document.getElementById("resetMonBtn").addEventListener("click", () => {
+    if (!cfg) return;
+    if (selectedMon !== "__all__" && cfg.wallpaper.monitors) {
+      delete cfg.wallpaper.monitors[selectedMon];
+      renderMonitors();
+      renderWallpaper();
+      commitConfig("已恢复该显示器使用默认壁纸", true);
+    }
+  });
+  document.getElementById("perMonitorChk").addEventListener("change", (e) => {
+    cfg.wallpaper.per_monitor = e.target.checked;
+    commitConfig("已更新多屏适配策略");
+  });
+  bindSeg("wallModeSeg", (v) => { currentWallSource().mode = v; renderMonitors(); renderWallpaper(); commitConfig("已切换壁纸类型"); });
+  bindSeg("wallScaleSeg", (v) => { currentWallSource().scale = v; renderMonitors(); commitConfig("已更新缩放方式"); });
+  bindSeg("wallSpeedSeg", (v) => { currentWallSource().speed = Number(v); renderMonitors(); commitConfig(`倍速已设为 ${v}x`); });
+  bindSeg("wallFpsSeg", (v) => { currentWallSource().fps = Number(v); renderMonitors(); commitConfig(`帧率上限已设为 ${v} FPS`); });
+  document.getElementById("wallPathInput").addEventListener("change", (e) => {
+    currentWallSource().path = e.target.value.trim();
+    renderMonitors();
+    commitConfig("壁纸路径已更新");
+  });
+  document.getElementById("browseWallBtn").addEventListener("click", () => post("pick_wallpaper_file"));
+  document.getElementById("wallColorInput").addEventListener("input", (e) => {
+    currentWallSource().color = hexToArgb(e.target.value, 255);
+    document.getElementById("wallColorHex").textContent = e.target.value.toUpperCase();
+    commitConfig();
+  });
+  document.getElementById("pauseFsChk").addEventListener("change", (e) => {
+    cfg.general.pause_when_fullscreen = e.target.checked;
+    commitConfig("已更新全屏暂停策略");
+  });
+
+  // Tab 1 绑定 + Canvas 实时动画
+  document.getElementById("fxEnabledChk").addEventListener("change", (e) => {
+    cfg.wallpaper.mouse_effect.enabled = e.target.checked;
+    commitConfig(e.target.checked ? "已启用鼠标特效" : "已关闭鼠标特效");
+  });
+  bindSeg("fxKindSeg", (v) => { cfg.wallpaper.mouse_effect.kind = v; particles.length = 0; commitConfig("已切换鼠标特效样式"); });
+  document.getElementById("fxColorInput").addEventListener("input", (e) => {
+    cfg.wallpaper.mouse_effect.color = hexToArgb(e.target.value, 255);
+    document.getElementById("fxColorHex").textContent = e.target.value.toUpperCase();
+    commitConfig();
+  });
+  document.getElementById("fxIntensityRange").addEventListener("input", (e) => {
+    const val = Number(e.target.value) / 100;
+    cfg.wallpaper.mouse_effect.intensity = val;
+    document.getElementById("fxIntensityVal").textContent = `${val.toFixed(1)}x`;
+    commitConfig();
+  });
+
+  const fxCanvas = document.getElementById("fxCanvas");
+  const fxCtx = fxCanvas.getContext("2d");
+  const particles = [];
+  let pointer = { x: 160, y: 44, active: false };
+  let autoAngle = 0, frameTick = 0;
+
+  fxCanvas.addEventListener("mousemove", (e) => {
+    const r = fxCanvas.getBoundingClientRect();
+    pointer.x = ((e.clientX - r.left) / r.width) * fxCanvas.width;
+    pointer.y = ((e.clientY - r.top) / r.height) * fxCanvas.height;
+    pointer.active = true;
+    spawnFx(pointer.x, pointer.y);
+  });
+  fxCanvas.addEventListener("mouseleave", () => { pointer.active = false; });
+
+  function spawnFx(x, y) {
+    if (!cfg || !cfg.wallpaper.mouse_effect.enabled) return;
+    const fx = cfg.wallpaper.mouse_effect;
+    if (fx.kind === "ripple") particles.push({ kind: "ripple", x, y, r: 4, life: 1.0 });
+    else if (fx.kind === "glow") particles.push({ kind: "glow", x, y, r: 16 * (fx.intensity || 0.8), life: 1.0 });
+    else {
+      for (let i = 0; i < 2; i++) {
+        particles.push({
+          kind: "sparkle", x: x + (Math.random() - 0.5) * 14, y: y + (Math.random() - 0.5) * 14,
+          vx: (Math.random() - 0.5) * 1.4, vy: (Math.random() - 0.5) * 1.4,
+          r: 2 + Math.random() * 2.4 * (fx.intensity || 0.8), life: 1.0
+        });
+      }
+    }
+    if (particles.length > 90) particles.splice(0, particles.length - 90);
+  }
+
+  function fxLoop() {
+    frameTick++;
+    if (document.getElementById("pane-mouse").classList.contains("active") && cfg) {
+      fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+      const fx = cfg.wallpaper.mouse_effect;
+      const [r, g, b] = hexToRgb(argbToHex(fx.color));
+      if (fx.enabled && !pointer.active && frameTick % 6 === 0) {
+        autoAngle += 0.16;
+        spawnFx(fxCanvas.width * 0.5 + Math.cos(autoAngle) * 170, fxCanvas.height * 0.5 + Math.sin(autoAngle * 2) * 20);
+      }
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.life -= p.kind === "ripple" ? 0.025 : 0.035;
+        if (p.life <= 0) { particles.splice(i, 1); continue; }
+        if (p.kind === "ripple") {
+          p.r += 1.4 * (fx.intensity || 0.8);
+          fxCtx.beginPath();
+          fxCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          fxCtx.strokeStyle = `rgba(${r},${g},${b},${(p.life * 0.85).toFixed(2)})`;
+          fxCtx.lineWidth = 2;
+          fxCtx.stroke();
+        } else if (p.kind === "glow") {
+          const grad = fxCtx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+          grad.addColorStop(0, `rgba(${r},${g},${b},${(p.life * 0.7).toFixed(2)})`);
+          grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+          fxCtx.fillStyle = grad;
+          fxCtx.beginPath();
+          fxCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          fxCtx.fill();
+        } else {
+          p.x += p.vx; p.y += p.vy;
+          fxCtx.fillStyle = `rgba(${r},${g},${b},${p.life.toFixed(2)})`;
+          fxCtx.beginPath();
+          fxCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          fxCtx.fill();
+        }
+      }
+    }
+    requestAnimationFrame(fxLoop);
+  }
+  requestAnimationFrame(fxLoop);
+
+  // Tab 2 任务栏绑定
+  bindSeg("tbStyleSeg", (v) => { cfg.taskbar.style = v; renderTaskbar(); commitConfig("已切换任务栏风格"); });
+  document.getElementById("tbColorInput").addEventListener("input", (e) => {
+    const a = (cfg.taskbar.color >>> 24) & 0xff;
+    cfg.taskbar.color = hexToArgb(e.target.value, a);
+    renderTaskbar();
+    commitConfig();
+  });
+  document.getElementById("tbAlphaRange").addEventListener("input", (e) => {
+    const a = Math.round((Number(e.target.value) / 100) * 255);
+    cfg.taskbar.color = (((a & 0xff) << 24) | (cfg.taskbar.color & 0x00ffffff)) >>> 0;
+    renderTaskbar();
+    commitConfig();
+  });
+  document.getElementById("tbMaxOpaqueChk").addEventListener("change", (e) => {
+    cfg.taskbar.opaque_when_maximized = e.target.checked;
+    commitConfig("已更新最大化自动不透明规则");
+  });
+
+  // Tab 3 小部件绑定
+  document.getElementById("addWidgetBtn").addEventListener("click", () => {
+    const kind = document.getElementById("addWidgetKindSel").value;
+    post("add_widget", { kind });
+    showToast(`已添加「${kindLabels[kind] || kind}」`);
+  });
+  document.getElementById("delWidgetBtn").addEventListener("click", () => {
+    if (!cfg || !cfg.widgets.length) return;
+    cfg.widgets.splice(selectedWidgetIdx, 1);
+    renderWidgets();
+    commitConfig("已移除所选桌面小部件", true);
+  });
+  document.getElementById("widgetTitleInput").addEventListener("change", (e) => {
+    const sel = cfg.widgets[selectedWidgetIdx];
+    if (!sel) return;
+    if (sel.kind === "dirs") sel.note = e.target.value.trim();
+    else if (sel.kind === "todo") {
+      sel.items = e.target.value.split(/[；;]/).map((s) => s.trim()).filter(Boolean);
+      sel.done = sel.items.map(() => false);
+    } else sel.title = e.target.value.trim();
+    renderWidgets();
+    commitConfig("已更新当前小部件内容", true);
+  });
+  document.getElementById("widgetAccentInput").addEventListener("input", (e) => {
+    const sel = cfg.widgets[selectedWidgetIdx];
+    if (!sel) return;
+    sel.accent = hexToArgb(e.target.value, 255);
+    renderWidgets();
+    commitConfig();
+  });
+  document.getElementById("widgetOpacityRange").addEventListener("input", (e) => {
+    const sel = cfg.widgets[selectedWidgetIdx];
+    if (!sel) return;
+    sel.opacity = Number(e.target.value) / 100;
+    renderWidgets();
+    commitConfig();
+  });
+  document.getElementById("applyAllWidgetsBtn").addEventListener("click", () => {
+    const sel = cfg.widgets[selectedWidgetIdx];
+    if (!sel) return;
+    cfg.widgets.forEach((w) => { w.accent = sel.accent; w.opacity = sel.opacity; });
+    renderWidgets();
+    commitConfig(`已将配色应用到全部 ${cfg.widgets.length} 个小部件`, true);
+  });
+
+  // Tab 4 常规绑定
+  bindSeg("themeSeg", (v) => {
+    cfg.general.ui_theme = v;
+    renderGeneral();
+    commitConfig(v === "light" ? "已切换为浅色主题" : "已切换为深色主题", true);
+  });
+  document.getElementById("autostartChk").addEventListener("change", (e) => {
+    cfg.general.autostart = e.target.checked;
+    commitConfig(e.target.checked ? "已开启开机自启" : "已关闭开机自启");
+  });
+  document.getElementById("startMinChk").addEventListener("change", (e) => {
+    cfg.general.start_minimized = e.target.checked;
+    commitConfig("已更新启动方式");
+  });
+  document.getElementById("closeTrayChk").addEventListener("change", (e) => {
+    cfg.general.close_to_tray = e.target.checked;
+    commitConfig("已更新关闭窗口行为");
+  });
+
+  // 通知 Rust 宿主页面就绪
+  post("ready");
+})();
+</script>
+</body>
+</html>

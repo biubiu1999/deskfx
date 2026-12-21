@@ -252,6 +252,7 @@ pub enum WidgetKind {
 }
 
 impl WidgetKind {
+    #[allow(dead_code)]
     pub const ALL: [WidgetKind; 9] = [
         WidgetKind::Note,
         WidgetKind::Folder,
