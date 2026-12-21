@@ -915,12 +915,8 @@ fn draw_todo(surface: &mut Surface, cfg: &WidgetConfig) {
         );
     }
 
-    // 右下角缩放握把（未锁定时）
-    if !cfg.locked {
-        let grip = (text_muted & 0x00FF_FFFF) | 0x7000_0000;
-        surface.draw_line(w - 13.0, h - 5.0, w - 5.0, h - 13.0, 1.3, grip);
-        surface.draw_line(w - 9.0, h - 5.0, w - 5.0, h - 9.0, 1.3, grip);
-    }
+    // 右下角缩放握把：静息态不画，避免壁纸上出现多余斜纹噪点（角落仍可拖拽缩放）
+    let _ = (w, h, text_muted);
 }
 
 // ---------------------------------------------------------------- 天气
@@ -1617,10 +1613,6 @@ fn draw_dirs(surface: &mut Surface, cfg: &WidgetConfig, state: &mut WidgetState)
         );
     }
 
-    // 右下角缩放握把（未锁定时）
-    if !cfg.locked {
-        let grip = (text_muted & 0x00FF_FFFF) | 0x7000_0000;
-        surface.draw_line(w - 13.0, h - 5.0, w - 5.0, h - 13.0, 1.3, grip);
-        surface.draw_line(w - 9.0, h - 5.0, w - 5.0, h - 9.0, 1.3, grip);
-    }
+    // 右下角缩放握把：静息态不画，避免壁纸上出现多余斜纹噪点（角落仍可拖拽缩放）
+    let _ = (w, h, text_muted);
 }

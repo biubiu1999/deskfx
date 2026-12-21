@@ -279,6 +279,16 @@ impl Surface {
         }
     }
 
+    /// 去掉末尾多余的点号与空白（含全角空格），避免省略号叠加成四连点。
+    pub fn trim_trailing_dots(s: &str) -> String {
+        let t = s.trim_end_matches(['.', ' ', '\u{3000}']);
+        if t.is_empty() {
+            s.to_string()
+        } else {
+            t.to_string()
+        }
+    }
+
     /// 绘制抗锯齿文本（支持加粗、删除线、省略号裁切、对齐）。
     #[allow(clippy::too_many_arguments)]
     pub fn draw_text(
@@ -298,6 +308,9 @@ impl Surface {
         if self.font_family.is_null() || text.is_empty() {
             return;
         }
+        // 先去掉末尾的点号/空格，避免 GDI+ 省略号叠加出「....」这种四连点
+        let cleaned = Self::trim_trailing_dots(text);
+        let text: &str = &cleaned;
         let mut style = if bold {
             FontStyleBold.0
         } else {

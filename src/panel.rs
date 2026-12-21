@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, SelectObject,
-    SetWindowRgn,
+    SetWindowRgn, RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
     SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, DT_CALCRECT,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE,
     DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -65,15 +65,21 @@ use crate::wallpaper::WallpaperLayer;
 use crate::win::{enumerate_monitors, load_app_icon, wide, MonitorInfo};
 
 mod combo;
+mod slider;
 mod wlist;
 
 /// 自绘下拉框选中项变化时，通过 WM_COMMAND 通知面板（LOWORD=控件 ID）
 const CMD_COMBO_CHANGED: u16 = 1;
 
+/// 自绘滑块拖动结束时，通过 WM_COMMAND 通知面板（LOWORD=控件 ID）
+const CMD_SLIDER: u16 = 3;
+
 /// 去抖落地定时器
 const TIMER_APPLY: usize = 0xA1;
 /// Toast 淡出定时器
 const TIMER_TOAST: usize = 0xA2;
+/// 实时预览动画定时器（鼠标互动 / 任务栏预览）
+const TIMER_PREVIEW: usize = 0xA3;
 
 const PANEL_CLASS: &str = "DeskFXSettingsPanelModern";
 
@@ -142,12 +148,23 @@ const IDC_W_COLOR_RESET: i32 = 311;
 const IDC_W_BG_BTN: i32 = 312;
 const IDC_W_APPLY_KIND: i32 = 313;
 const IDC_W_APPLY_ALL: i32 = 314;
+/// 样式卡顶部：当前选中小部件的名称
+const IDC_W_SEL_TITLE: i32 = 316;
 
 // Tab 4: 常规设置
 const IDC_AUTOSTART: i32 = 401;
 const IDC_START_MIN: i32 = 402;
 /// 点击关闭按钮时收进系统托盘
 const IDC_CLOSE_TRAY: i32 = 405;
+
+// 壁纸页按类型条件显隐的静态标签
+const IDC_LBL_SOLID: i32 = 501;
+const IDC_LBL_SCALE: i32 = 502;
+const IDC_LBL_MEDIA: i32 = 503;
+const IDC_LBL_SPEED: i32 = 504;
+const IDC_LBL_FPS: i32 = 505;
+const IDC_LBL_PAUSE: i32 = 506;
+const IDC_LBL_PAUSE_DESC: i32 = 507;
 
 // 已废弃的底部栏控件 ID（保留常量避免与历史配置/布局冲突）
 const IDC_APPLY: i32 = 403;
@@ -361,11 +378,13 @@ struct UiState {
     fx_color: u32,
     tb_style: TaskbarStyle,
     tb_color_rgb: u32,
+    tb_alpha: u32,
     tb_max_opaque: bool,
     w_accent_rgb: u32,
     w_header_rgb: u32,
     w_border_rgb: u32,
     w_bg_rgb: u32,
+    w_opacity: f32,
     autostart: bool,
     start_min: bool,
     close_to_tray: bool,
@@ -385,11 +404,13 @@ impl Default for UiState {
             fx_color: 0x60A5FA,
             tb_style: TaskbarStyle::Clear,
             tb_color_rgb: 0x181A20,
+            tb_alpha: 0x80,
             tb_max_opaque: true,
             w_accent_rgb: 0x4EA1FF,
             w_header_rgb: 0,
             w_border_rgb: 0,
             w_bg_rgb: 0,
+            w_opacity: 0.75,
             autostart: false,
             start_min: false,
             close_to_tray: true,
@@ -415,6 +436,8 @@ pub struct SettingsPanel {
     custom_colors: Mutex<[COLORREF; 16]>,
     /// 浮动提示（文案, 到期时刻）；替代原来底部常驻状态栏
     toast: Mutex<Option<(String, std::time::Instant)>>,
+    /// 实时预览动画相位 0.0 - 1.0
+    preview_phase: Mutex<f32>,
     canvas_brush: AtomicUsize,
     card_brush: AtomicUsize,
     input_brush: AtomicUsize,
@@ -565,6 +588,7 @@ impl SettingsPanel {
                 }),
                 custom_colors: Mutex::new([COLORREF(0x00FF_FFFF); 16]),
                 toast: Mutex::new(None),
+                preview_phase: Mutex::new(0.0),
                 canvas_brush: AtomicUsize::new(canvas_brush.0 as usize),
                 card_brush: AtomicUsize::new(card_brush.0 as usize),
                 input_brush: AtomicUsize::new(input_brush.0 as usize),
@@ -770,6 +794,17 @@ impl SettingsPanel {
                     let _ = InvalidateRect(btn, None, BOOL(1));
                 }
             }
+            let mode = self.ui.lock().map(|u| u.wall_mode).unwrap_or_default();
+            drop(controls);
+            if tab == 0 {
+                self.apply_mode_visibility(mode);
+            }
+            // 只有预览页需要持续动画，其余页停掉定时器省电
+            if tab == 1 || tab == 2 {
+                let _ = SetTimer(h, TIMER_PREVIEW, 33, None);
+            } else {
+                let _ = KillTimer(h, TIMER_PREVIEW);
+            }
             let _ = InvalidateRect(h, None, BOOL(1));
         }
     }
@@ -830,6 +865,26 @@ impl SettingsPanel {
         } else if id == TIMER_APPLY {
             let _ = KillTimer(h, TIMER_APPLY);
             self.apply_from_ui();
+        } else if id == TIMER_PREVIEW {
+            let tab = self.active_tab.load(Ordering::Relaxed);
+            if tab != 1 && tab != 2 {
+                let _ = KillTimer(h, TIMER_PREVIEW);
+                return;
+            }
+            let mut ph = self.preview_phase.lock().unwrap();
+            *ph = (*ph + 0.045) % 1.0;
+            drop(ph);
+            // 只重绘预览区域，避免整窗重绘带来的抖动
+            let dpi = self.dpi.load(Ordering::Relaxed);
+            let s = |v: i32| v * dpi / 96;
+            let (y, hgt) = if tab == 1 { (226, 70) } else { (226, 52) };
+            let rc = RECT {
+                left: s(SIDEBAR_W + 30),
+                top: s(y + TITLE_H - 6),
+                right: s(SIDEBAR_W + 544),
+                bottom: s(y + hgt + TITLE_H + 6),
+            };
+            let _ = InvalidateRect(h, Some(&rc), BOOL(0));
         }
     }
 
@@ -892,14 +947,8 @@ impl SettingsPanel {
 
             // 任务栏透明度
             let alpha_pct = ((cfg.taskbar.color >> 24) * 100 / 255).min(100);
-            let alpha_idx = match alpha_pct {
-                0..=30 => 0,
-                31..=55 => 1,
-                56..=78 => 2,
-                79..=92 => 3,
-                _ => 4,
-            };
-            combo::set_index(IDC_TB_ALPHA, alpha_idx);
+            self.ui.lock().unwrap().tb_alpha = (alpha_pct as f32 / 100.0 * 255.0).round() as u32;
+            slider::set_value(dlg(_h, IDC_TB_ALPHA), alpha_pct as f32);
 
             self.refresh_widget_list(&cfg);
             self.invalidate_all_ownerdraw();
@@ -1006,6 +1055,7 @@ impl SettingsPanel {
         ] {
             let _ = InvalidateRect(dlg(h, id), None, BOOL(1));
         }
+        self.apply_mode_visibility(src.mode);
     }
 
     unsafe fn stash_current_monitor_fields(&self, mon_idx: i32) {
@@ -1058,6 +1108,55 @@ impl SettingsPanel {
             }
         }
     }
+
+    /// 按壁纸类型隐藏无关控件，降低页面噪点。
+    unsafe fn apply_mode_visibility(&self, mode: WallpaperMode) {
+        let h = self.hwnd();
+        if h.0.is_null() {
+            return;
+        }
+        let show = |id: i32, on: bool| {
+            let c = dlg(h, id);
+            if !c.0.is_null() {
+                let _ = ShowWindow(c, if on { SW_SHOW } else { SW_HIDE });
+            }
+        };
+        let is_img = matches!(mode, WallpaperMode::Image);
+        let is_vid = matches!(mode, WallpaperMode::Video);
+        let is_web = matches!(mode, WallpaperMode::Web);
+        let is_solid = matches!(mode, WallpaperMode::Solid);
+
+        // 缩放方式：图片 / 视频
+        for id in [IDC_LBL_SCALE, IDC_SCALE_FILL, IDC_SCALE_FIT, IDC_SCALE_STRETCH] {
+            show(id, is_img || is_vid);
+        }
+        // 媒体文件：除纯色外都需要
+        for id in [IDC_LBL_MEDIA, IDC_PATH, IDC_BROWSE] {
+            show(id, !is_solid);
+        }
+        // 纯色背景：仅纯色
+        for id in [IDC_LBL_SOLID, IDC_COLOR_BTN] {
+            show(id, is_solid);
+        }
+        // 播放速度：仅视频
+        for id in [IDC_LBL_SPEED, IDC_SPEED] {
+            show(id, is_vid);
+        }
+        // 帧率上限：视频 / 网页
+        for id in [IDC_LBL_FPS, IDC_FPS] {
+            show(id, is_vid || is_web);
+        }
+        // 全屏暂停视频解码：仅视频
+        for id in [IDC_LBL_PAUSE, IDC_LBL_PAUSE_DESC, IDC_PAUSE_FS] {
+            show(id, is_vid);
+        }
+        // 子控件显隐后会留下旧像素，强制整块重绘把残留擦掉
+        let _ = RedrawWindow(
+            h,
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );    }
 
     unsafe fn refresh_monitor_combo_labels(&self) {
         let h = self.hwnd();
@@ -1141,8 +1240,9 @@ impl SettingsPanel {
             wlist::set_sel(lb, sel as i32);
             self.load_widget_editor(&cfg.widgets[sel]);
         } else {
-            set_text(h, IDC_W_OPACITY, "75");
+            slider::set_value(dlg(h, IDC_W_OPACITY), 75.0);
             set_text(h, IDC_W_TODO, "");
+            set_text(h, IDC_W_SEL_TITLE, "当前未选中");
         }
         self.refresh_hide_button();
     }
@@ -1168,8 +1268,10 @@ impl SettingsPanel {
 
     unsafe fn load_widget_editor(&self, w: &WidgetConfig) {
         let h = self.hwnd();
-        let pct = (w.opacity.clamp(0.0, 1.0) * 100.0).round() as i32;
-        set_text(h, IDC_W_OPACITY, &pct.to_string());
+        set_text(h, IDC_W_SEL_TITLE, w.kind.label());
+        let pct = (w.opacity.clamp(0.0, 1.0) * 100.0).round();
+        slider::set_value(dlg(h, IDC_W_OPACITY), pct);
+        self.ui.lock().unwrap().w_opacity = (pct / 100.0).clamp(0.1, 1.0);
         {
             let mut ui = self.ui.lock().unwrap();
             ui.w_accent_rgb = w.accent & 0x00FF_FFFF;
@@ -1202,12 +1304,132 @@ impl SettingsPanel {
         set_text(h, IDC_W_TODO, &field);
     }
 
+    /// 自绘滑块拖动结束：写回交互状态并刷新预览区域。
+    unsafe fn on_slider_changed(&self, id: i32) {
+        let h = self.hwnd();
+        match id {
+            IDC_TB_ALPHA => {
+                let v = slider::value_of(dlg(h, IDC_TB_ALPHA)).clamp(0.0, 100.0);
+                self.ui.lock().unwrap().tb_alpha = (v / 100.0 * 255.0).round() as u32;
+            }
+            IDC_W_OPACITY => {
+                let v = slider::value_of(dlg(h, IDC_W_OPACITY)).clamp(10.0, 100.0);
+                self.ui.lock().unwrap().w_opacity = v / 100.0;
+            }
+            _ => return,
+        }
+        let _ = InvalidateRect(h, None, BOOL(1));
+    }
+
+    /// 鼠标互动页的实时预览画布：按当前样式/主色/强度绘制一帧动画。
+    unsafe fn paint_fx_preview(&self, g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32) {
+        let (enabled, kind, color) = {
+            let ui = self.ui.lock().unwrap();
+            (ui.fx_enabled, ui.fx_kind, ui.fx_color)
+        };
+        let phase = *self.preview_phase.lock().unwrap();
+        gdip_fill_round_rect(g, x, y, w, h, 8.0, pal().argb_input_bg);
+        gdip_stroke_round_rect(g, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 8.0, 1.0, pal().argb_input_border);
+
+        let rgb = color & 0x00FF_FFFF;
+        let with_a = |a: u32| 0xFF00_0000 | ((a.min(255)) << 24) | rgb;
+
+        if !enabled {
+            // 关闭状态下只留一条静止的暗线，示意“特效已停用”
+            gdip_fill_round_rect(g, x + 16.0, y + h * 0.5 - 1.0, w - 32.0, 2.0, 1.0, pal().argb_divider);
+            return;
+        }
+
+        match kind {
+            MouseEffectKind::Ripple => {
+                let cx = x + w * 0.5;
+                let cy = y + h * 0.58;
+                for i in 0..3 {
+                    let t = ((phase + i as f32 / 3.0) % 1.0 + 1.0) % 1.0;
+                    let rr = 6.0 + t * (h * 0.46);
+                    let a = ((1.0 - t) * 190.0) as u32;
+                    gdip_stroke_circle(g, cx - rr, cy - rr, rr * 2.0, 1.8, with_a(a));
+                }
+                gdip_fill_circle(g, cx - 3.0, cy - 3.0, 6.0, with_a(220));
+            }
+            MouseEffectKind::Glow => {
+                let cx = x + w * (0.5 + 0.34 * (phase * std::f32::consts::TAU).sin());
+                let cy = y + h * (0.5 + 0.20 * (phase * std::f32::consts::TAU * 2.0).cos());
+                for i in 0..5 {
+                    let d = h * (0.95 - i as f32 * 0.16);
+                    let a = (16.0 + i as f32 * 10.0) as u32;
+                    gdip_fill_circle(g, cx - d * 0.5, cy - d * 0.5, d, with_a(a));
+                }
+                gdip_fill_circle(g, cx - 4.0, cy - 4.0, 8.0, with_a(210));
+            }
+            _ => {
+                // 星火：几颗固定位置的十字亮点按相位闪烁
+                let pts = [
+                    (0.22, 0.32),
+                    (0.44, 0.66),
+                    (0.62, 0.28),
+                    (0.78, 0.60),
+                    (0.34, 0.78),
+                    (0.88, 0.36),
+                ];
+                for (i, (px, py)) in pts.iter().enumerate() {
+                    let tw = ((phase * 2.0 + i as f32 * 0.17) * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                    let a = (60.0 + tw * 195.0) as u32;
+                    let cxx = x + w * px;
+                    let cyy = y + h * py;
+                    let sz = 2.0 + tw * 3.0;
+                    gdip_fill_round_rect(g, cxx - sz, cyy - 0.8, sz * 2.0, 1.6, 0.8, with_a(a));
+                    gdip_fill_round_rect(g, cxx - 0.8, cyy - sz, 1.6, sz * 2.0, 0.8, with_a(a));
+                }
+            }
+        }
+    }
+
+    /// 任务栏页的迷你预览：按当前风格 + 色调 + 不透明度画一条假任务栏。
+    unsafe fn paint_taskbar_preview(&self, g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32) {
+        let (style, rgb, alpha) = {
+            let ui = self.ui.lock().unwrap();
+            (ui.tb_style, ui.tb_color_rgb, ui.tb_alpha)
+        };
+        // 桌面底色（模拟壁纸）
+        gdip_fill_round_rect(g, x, y, w, h, 8.0, 0xFF0E141C);
+        gdip_fill_round_rect(g, x, y, w, h * 0.42, 8.0, 0xFF16202C);
+        // 任务栏
+        let bar_y = y + h - h * 0.42;
+        let bar_h = h * 0.42;
+        let (fill, a) = match style {
+            TaskbarStyle::Normal => (0xFF000000 | (rgb & 0x00FF_FFFF), 0xFF),
+            TaskbarStyle::Clear => (0xFF000000 | (rgb & 0x00FF_FFFF), (alpha << 24) | (rgb & 0x00FF_FFFF)),
+            TaskbarStyle::Blur => (0xFF000000 | (rgb & 0x00FF_FFFF), ((alpha as u32 * 3 / 4) << 24) | (rgb & 0x00FF_FFFF)),
+            TaskbarStyle::Acrylic => (0xFF000000 | (rgb & 0x00FF_FFFF), ((alpha as u32 * 2 / 3) << 24) | (rgb & 0x00FF_FFFF)),
+            TaskbarStyle::Opaque => (0xFF000000 | (rgb & 0x00FF_FFFF), 0xFF00_0000),
+        };
+        let _ = fill;
+        gdip_fill_round_rect(g, x, bar_y, w, bar_h, 6.0, a);
+        // 顶部 1px 高光
+        gdip_fill_rect(g, x + 6.0, bar_y, w - 12.0, 1.0, 0x14FF_FFFF);
+        // 图标条
+        let icon = bar_h * 0.42;
+        let gap = icon * 0.62;
+        let total = 6.0 * icon + 5.0 * gap;
+        let mut ix = x + (w - total) * 0.5;
+        let iy = bar_y + (bar_h - icon) * 0.5;
+        for i in 0..6 {
+            let col = if i == 2 { 0xCC5E_9EFF } else { 0x99D8_E2EC };
+            gdip_fill_round_rect(g, ix, iy, icon, icon, 2.0, col);
+            ix += icon + gap;
+        }
+    }
+
     unsafe fn on_command(&self, id: i32, notify: u16) {
         let h = self.hwnd();
         match id {
             // 自绘下拉框：点击展开浮层
             id if combo::is_combo(id) && notify != CMD_COMBO_CHANGED => {
                 combo::open(h, id, self.font);
+            }
+            id if notify == CMD_SLIDER => {
+                self.on_slider_changed(id);
             }
             IDC_NAV_WALLPAPER..=IDC_NAV_GENERAL => {
                 self.switch_tab(id - IDC_NAV_WALLPAPER);
@@ -1235,6 +1457,7 @@ impl SettingsPanel {
                 for bid in [IDC_MODE_IMG, IDC_MODE_VID, IDC_MODE_WEB, IDC_MODE_SOLID] {
                     let _ = InvalidateRect(dlg(h, bid), None, BOOL(1));
                 }
+                self.apply_mode_visibility(mode);
             }
             IDC_SCALE_FILL | IDC_SCALE_FIT | IDC_SCALE_STRETCH => {
                 let scale = match id {
@@ -1438,6 +1661,7 @@ impl SettingsPanel {
                     for bid in [IDC_MODE_IMG, IDC_MODE_VID, IDC_MODE_WEB, IDC_MODE_SOLID] {
                         let _ = InvalidateRect(dlg(h, bid), None, BOOL(1));
                     }
+                    self.apply_mode_visibility(mode);
                 }
             }
             IDC_ADD_WIDGET => {
@@ -1515,10 +1739,9 @@ impl SettingsPanel {
                         let ui = self.ui.lock().unwrap();
                         (ui.w_accent_rgb, ui.w_header_rgb, ui.w_border_rgb, ui.w_bg_rgb)
                     };
+                    let w_op = self.ui.lock().unwrap().w_opacity;
                     if let Some(w) = cfg.widgets.get_mut(idx as usize) {
-                        if let Ok(pct) = read_text(dlg(h, IDC_W_OPACITY)).trim().parse::<f32>() {
-                            w.opacity = (pct / 100.0).clamp(0.1, 1.0);
-                        }
+                        w.opacity = w_op;
                         w.accent = 0xFF00_0000 | (accent_rgb & 0x00FF_FFFF);
                         w.header_color = header_argb;
                         w.border_color = border_argb;
@@ -1577,11 +1800,7 @@ impl SettingsPanel {
                         let ui = self.ui.lock().unwrap();
                         (ui.w_accent_rgb, ui.w_header_rgb, ui.w_border_rgb, ui.w_bg_rgb)
                     };
-                    let opacity_opt = read_text(dlg(h, IDC_W_OPACITY))
-                        .trim()
-                        .parse::<f32>()
-                        .ok()
-                        .map(|pct| (pct / 100.0).clamp(0.1, 1.0));
+                    let opacity_opt = Some(self.ui.lock().unwrap().w_opacity);
                     let mut count = 0usize;
                     for w in &mut cfg.widgets {
                         if target_kind.map(|k| w.kind == k).unwrap_or(true) {
@@ -1643,6 +1862,8 @@ impl SettingsPanel {
         }
         // 任何交互都按“即时生效”处理：去抖 380ms 后自动落地，不再需要「应用更改」
         self.touch();
+        // 预览画布/分段高亮都画在父窗口上，交互后整体重绘一次
+        let _ = InvalidateRect(h, None, BOOL(0));
     }
 
     unsafe fn apply_from_ui(&self) {
@@ -1655,13 +1876,7 @@ impl SettingsPanel {
             2 => 1.25,
             _ => 0.85,
         };
-        let tb_alpha: u32 = match combo::index_of(IDC_TB_ALPHA) {
-            0 => 0x33,
-            1 => 0x66,
-            2 => 0x99,
-            3 => 0xCC,
-            _ => 0xFF,
-        };
+        let tb_alpha: u32 = self.ui.lock().unwrap().tb_alpha;
 
         let (pause_fs, fx_enabled, fx_kind, fx_color, tb_style, tb_rgb, tb_max_opaque, autostart, start_min, close_to_tray) = {
             let ui = self.ui.lock().unwrap();
@@ -1861,51 +2076,62 @@ impl SettingsPanel {
                     // 卡片1：显示器与多屏策略
                     gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(112) as f32, r);
                     gdip_fill_rect(g, cx + sc(18) as f32, sc(142) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    // 卡片2：壁纸源与播放参数
-                    gdip_elevated_card(g, cx, sc(208) as f32, cw, sc(272) as f32, r);
+                    // 卡片2：高度随壁纸类型收缩，避免隐藏控件后留下大片空卡片
+                    let mode = self.ui.lock().map(|u| u.wall_mode).unwrap_or_default();
+                    let (card_h, sep_312, sep_366, sep_422) = match mode {
+                        WallpaperMode::Image => (166, true, true, false),
+                        WallpaperMode::Video => (278, true, true, true),
+                        WallpaperMode::Web => (221, false, true, false),
+                        WallpaperMode::Solid => (84, false, false, false),
+                    };
+                    gdip_elevated_card(g, cx, sc(208) as f32, cw, sc(card_h) as f32, r);
                     gdip_fill_rect(g, cx + sc(18) as f32, sc(260) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(312) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(366) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(422) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    // 路径圆角输入槽
-                    gdip_input_box(
-                        g,
-                        sc(SIDEBAR_W + 126) as f32,
-                        sc(324) as f32,
-                        sc(372) as f32,
-                        sc(30) as f32,
-                        sc(7) as f32,
-                    );
+                    if sep_312 {
+                        gdip_fill_rect(g, cx + sc(18) as f32, sc(312) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    }
+                    if sep_366 {
+                        gdip_fill_rect(g, cx + sc(18) as f32, sc(366) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    }
+                    if sep_422 {
+                        gdip_fill_rect(g, cx + sc(18) as f32, sc(422) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    }
+                    // 路径圆角输入槽（纯色模式无媒体文件）
+                    if !matches!(mode, WallpaperMode::Solid) {
+                        gdip_input_box(
+                            g,
+                            sc(SIDEBAR_W + 126) as f32,
+                            sc(324) as f32,
+                            sc(372) as f32,
+                            sc(30) as f32,
+                            sc(7) as f32,
+                        );
+                    }
                 }
                 1 => {
-                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(248) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(144) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(204) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(266) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    // 卡片1：总开关 / 卡片2：实时预览 / 卡片3：样式
+                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(92) as f32, r);
+                    gdip_elevated_card(g, cx, sc(196) as f32, cw, sc(130) as f32, r);
+                    gdip_elevated_card(g, cx, sc(340) as f32, cw, sc(156) as f32, r);
+                    self.paint_fx_preview(g, cx + sc(16) as f32, sc(226) as f32, cw - sc(32) as f32, sc(70) as f32);
                 }
                 2 => {
-                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(224) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(162) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(228) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    // 卡片1：风格 / 卡片2：迷你任务栏预览 / 卡片3：色调与不透明度
+                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(92) as f32, r);
+                    gdip_elevated_card(g, cx, sc(196) as f32, cw, sc(104) as f32, r);
+                    gdip_elevated_card(g, cx, sc(316) as f32, cw, sc(180) as f32, r);
+                    self.paint_taskbar_preview(g, cx + sc(16) as f32, sc(226) as f32, cw - sc(32) as f32, sc(52) as f32);
                 }
                 3 => {
-                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(196) as f32, r);
-                    gdip_elevated_card(g, cx, sc(290) as f32, cw, sc(198) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(382) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
-                    // 不透明度 + 标题/路径输入槽
+                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(216) as f32, r);
+                    gdip_elevated_card(g, cx, sc(312) as f32, cw, sc(184) as f32, r);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(350) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(428) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    // 标题/路径输入槽
                     gdip_input_box(
                         g,
-                        sc(SIDEBAR_W + 264) as f32,
-                        sc(340) as f32,
-                        sc(56) as f32,
-                        sc(26) as f32,
-                        sc(7) as f32,
-                    );
-                    gdip_input_box(
-                        g,
-                        sc(SIDEBAR_W + 124) as f32,
-                        sc(396) as f32,
-                        sc(358) as f32,
+                        sc(SIDEBAR_W + 240) as f32,
+                        sc(394) as f32,
+                        sc(184) as f32,
                         sc(28) as f32,
                         sc(7) as f32,
                     );
@@ -2236,7 +2462,7 @@ impl SettingsPanel {
                 format!("#{:06X}", rgb & 0x00FF_FFFF)
             };
             let txt_rc = RECT {
-                left: rc.left + sc(30),
+                left: rc.left + sc(36),
                 top: rc.top,
                 right: rc.right - sc(6),
                 bottom: rc.bottom,
@@ -2438,15 +2664,15 @@ impl SettingsPanel {
             add(make("BUTTON", "", btn_s, lx + 216, 219, 62, 30, IDC_MODE_WEB, font), false, false);
             add(make("BUTTON", "", btn_s, lx + 283, 219, 62, 30, IDC_MODE_SOLID, font), false, false);
 
-            add(make("STATIC", "纯色背景", s, lx + 356, 224, 64, 22, 0, font), true, false);
+            add(make("STATIC", "纯色背景", s, lx + 356, 224, 64, 22, IDC_LBL_SOLID, font), true, false);
             add(make("BUTTON", "", btn_s, lx + 424, 219, 120, 30, IDC_COLOR_BTN, font), false, false);
 
-            add(make("STATIC", "缩放方式", s, lx, 276, 76, 22, 0, font), true, false);
+            add(make("STATIC", "缩放方式", s, lx, 276, 76, 22, IDC_LBL_SCALE, font), true, false);
             add(make("BUTTON", "", btn_s, lx + 82, 271, 80, 30, IDC_SCALE_FILL, font), false, false);
             add(make("BUTTON", "", btn_s, lx + 168, 271, 80, 30, IDC_SCALE_FIT, font), false, false);
             add(make("BUTTON", "", btn_s, lx + 254, 271, 80, 30, IDC_SCALE_STRETCH, font), false, false);
 
-            add(make("STATIC", "媒体文件", s, lx, 329, 76, 22, 0, font), true, false);
+            add(make("STATIC", "媒体文件", s, lx, 329, 76, 22, IDC_LBL_MEDIA, font), true, false);
             add(
                 make("EDIT", "", s | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 90, 329, 356, 20, IDC_PATH, font),
                 false,
@@ -2454,21 +2680,21 @@ impl SettingsPanel {
             );
             add(make("BUTTON", "浏览...", btn_s, lx + 462, 324, 82, 30, IDC_BROWSE, font), false, false);
 
-            add(make("STATIC", "播放速度", s, lx, 383, 76, 22, 0, font), true, false);
+            add(make("STATIC", "播放速度", s, lx, 383, 76, 22, IDC_LBL_SPEED, font), true, false);
             add(
                 make("BUTTON", "", btn_s, lx + 82, 379, 174, 30, IDC_SPEED, font),
                 false,
                 false,
             );
-            add(make("STATIC", "帧率上限", s, lx + 286, 383, 72, 22, 0, font), true, false);
+            add(make("STATIC", "帧率上限", s, lx + 286, 383, 72, 22, IDC_LBL_FPS, font), true, false);
             add(
                 make("BUTTON", "", btn_s, lx + 364, 379, 180, 30, IDC_FPS, font),
                 false,
                 false,
             );
 
-            add(make("STATIC", "全屏或最大化时自动暂停视频解码", s, lx, 434, 340, 20, 0, font), true, false);
-            add(make("STATIC", "检测各屏前台应用遮挡，自动省电降占用", s, lx, 454, 380, 18, 0, small_font), true, true);
+            add(make("STATIC", "全屏或最大化时自动暂停视频解码", s, lx, 434, 340, 20, IDC_LBL_PAUSE, font), true, false);
+            add(make("STATIC", "检测各屏前台应用遮挡，自动省电降占用", s, lx, 454, 380, 18, IDC_LBL_PAUSE_DESC, small_font), true, true);
             add(make("BUTTON", "", btn_s, lx + 498, 438, 46, 28, IDC_PAUSE_FS, font), false, false);
         }
 
@@ -2484,21 +2710,41 @@ impl SettingsPanel {
                 }
             };
 
-            add(make("STATIC", "开启鼠标滑过桌面特效", s, lx, 100, 260, 20, 0, font_bold), true, false);
-            add(make("STATIC", "鼠标移动时实时合成交互光效，静止后零帧率休眠", s, lx, 120, 400, 18, 0, small_font), true, true);
-            add(make("BUTTON", "", btn_s, lx + 498, 102, 46, 28, IDC_FX_ENABLE, font), false, false);
+            // 卡片 1：总开关
+            add(make("STATIC", "开启鼠标滑过桌面特效", s, lx, 102, 260, 20, 0, font_bold), true, false);
+            add(make("STATIC", "鼠标移动时实时合成交互光效，静止后零帧率休眠", s, lx, 122, 400, 18, 0, small_font), true, true);
+            add(make("BUTTON", "", btn_s, lx + 498, 104, 46, 28, IDC_FX_ENABLE, font), false, false);
 
-            add(make("STATIC", "特效样式", s, lx, 164, 76, 22, 0, font), true, false);
-            add(make("BUTTON", "", btn_s, lx + 92, 158, 114, 32, IDC_FX_RIPPLE, font), false, false);
-            add(make("BUTTON", "", btn_s, lx + 216, 158, 114, 32, IDC_FX_GLOW, font), false, false);
-            add(make("BUTTON", "", btn_s, lx + 340, 158, 114, 32, IDC_FX_SPARKLE, font), false, false);
-
-            add(make("STATIC", "特效主色", s, lx, 224, 76, 22, 0, font), true, false);
-            add(make("BUTTON", "", btn_s, lx + 92, 219, 136, 32, IDC_FX_COLOR_BTN, font), false, false);
-
-            add(make("STATIC", "特效强度", s, lx, 286, 76, 22, 0, font), true, false);
+            // 卡片 2：实时预览（由 TIMER_PREVIEW 驱动动画）
+            add(make("STATIC", "实时预览", s, lx, 206, 100, 18, 0, small_font), true, true);
             add(
-                make("BUTTON", "", btn_s, lx + 92, 282, 210, 30, IDC_FX_INTENSITY, font),
+                make(
+                    "STATIC",
+                    "样式、主色与强度会立刻反映在这块预览上",
+                    s,
+                    lx,
+                    302,
+                    420,
+                    18,
+                    0,
+                    small_font,
+                ),
+                true,
+                true,
+            );
+
+            // 卡片 3：样式 / 主色 / 强度
+            add(make("STATIC", "特效样式", s, lx, 356, 76, 22, 0, font), true, false);
+            add(make("BUTTON", "", btn_s, lx + 92, 352, 114, 32, IDC_FX_RIPPLE, font), false, false);
+            add(make("BUTTON", "", btn_s, lx + 216, 352, 114, 32, IDC_FX_GLOW, font), false, false);
+            add(make("BUTTON", "", btn_s, lx + 340, 352, 114, 32, IDC_FX_SPARKLE, font), false, false);
+
+            add(make("STATIC", "特效主色", s, lx, 408, 76, 22, 0, font), true, false);
+            add(make("BUTTON", "", btn_s, lx + 92, 403, 136, 32, IDC_FX_COLOR_BTN, font), false, false);
+
+            add(make("STATIC", "特效强度", s, lx, 462, 76, 22, 0, font), true, false);
+            add(
+                make("BUTTON", "", btn_s, lx + 92, 457, 210, 30, IDC_FX_INTENSITY, font),
                 false,
                 false,
             );
@@ -2516,25 +2762,57 @@ impl SettingsPanel {
                 }
             };
 
+            // 卡片 1：任务栏风格
             add(make("STATIC", "任务栏风格", s, lx, 100, 120, 22, 0, font_bold), true, false);
-            add(make("BUTTON", "", btn_s, lx, 124, 100, 30, IDC_TB_NORMAL, font), false, false);
-            add(make("BUTTON", "", btn_s, lx + 108, 124, 100, 30, IDC_TB_CLEAR, font), false, false);
-            add(make("BUTTON", "", btn_s, lx + 216, 124, 100, 30, IDC_TB_BLUR, font), false, false);
-            add(make("BUTTON", "", btn_s, lx + 324, 124, 100, 30, IDC_TB_ACRYLIC, font), false, false);
-            add(make("BUTTON", "", btn_s, lx + 432, 124, 112, 30, IDC_TB_OPAQUE, font), false, false);
+            add(make("BUTTON", "", btn_s, lx, 130, 96, 30, IDC_TB_NORMAL, font), false, false);
+            add(make("BUTTON", "", btn_s, lx + 104, 130, 96, 30, IDC_TB_CLEAR, font), false, false);
+            add(make("BUTTON", "", btn_s, lx + 208, 130, 96, 30, IDC_TB_BLUR, font), false, false);
+            add(make("BUTTON", "", btn_s, lx + 312, 130, 96, 30, IDC_TB_ACRYLIC, font), false, false);
+            add(make("BUTTON", "", btn_s, lx + 416, 130, 96, 30, IDC_TB_OPAQUE, font), false, false);
 
-            add(make("STATIC", "叠加色调", s, lx, 184, 76, 22, 0, font), true, false);
-            add(make("BUTTON", "", btn_s, lx + 86, 178, 132, 32, IDC_TB_COLOR_BTN, font), false, false);
-            add(make("STATIC", "不透明度", s, lx + 258, 184, 76, 22, 0, font), true, false);
+            // 卡片 2：迷你任务栏预览
+            add(make("STATIC", "实时预览", s, lx, 206, 100, 18, 0, small_font), true, true);
             add(
-                make("BUTTON", "", btn_s, lx + 340, 180, 204, 30, IDC_TB_ALPHA, font),
-                false,
-                false,
+                make(
+                    "STATIC",
+                    "任务栏里的图标条只是示意，不会影响真实图标",
+                    s,
+                    lx,
+                    280,
+                    440,
+                    18,
+                    0,
+                    small_font,
+                ),
+                true,
+                true,
             );
 
-            add(make("STATIC", "窗口最大化时自动切换为不透明", s, lx, 246, 340, 20, 0, font), true, false);
-            add(make("STATIC", "避免浅色全屏窗口下任务栏文字难以辨认", s, lx, 266, 380, 18, 0, small_font), true, true);
-            add(make("BUTTON", "", btn_s, lx + 498, 250, 46, 28, IDC_TB_MAX_OPAQUE, font), false, false);
+            // 卡片 3：叠加色调 / 不透明度 / 最大化策略
+            add(make("STATIC", "叠加色调", s, lx, 330, 76, 22, 0, font), true, false);
+            add(make("BUTTON", "", btn_s, lx + 86, 324, 154, 32, IDC_TB_COLOR_BTN, font), false, false);
+            add(make("STATIC", "不透明度", s, lx, 386, 76, 22, 0, font), true, false);
+            let tb_alpha = slider::create(
+                parent,
+                IDC_TB_ALPHA,
+                sc(lx + 86),
+                sc(380 + TITLE_H),
+                sc(300),
+                sc(32),
+                0.0,
+                100.0,
+                50.0,
+                1.0,
+                0,
+                "%",
+                font,
+                self.dpi.load(Ordering::Relaxed) as f32 / 96.0,
+            );
+            add(tb_alpha, false, false);
+
+            add(make("STATIC", "窗口最大化时自动切换为不透明", s, lx, 434, 340, 20, 0, font_bold), true, false);
+            add(make("STATIC", "避免浅色全屏窗口下任务栏文字难以辨认", s, lx, 454, 380, 18, 0, small_font), true, true);
+            add(make("BUTTON", "", btn_s, lx + 498, 438, 46, 28, IDC_TB_MAX_OPAQUE, font), false, false);
         }
 
         // ==================== Tab 3: 桌面小部件 ====================
@@ -2549,15 +2827,21 @@ impl SettingsPanel {
                 }
             };
 
-            add(make("STATIC", "已添加的桌面小部件", s, lx, 96, 200, 20, 0, font_bold), true, false);
+            // 卡片 1：列表 + 添加/隐藏/移除
+            add(make("STATIC", "桌面小部件", s, lx, 98, 200, 20, 0, font_bold), true, false);
+            add(
+                make("STATIC", "选中一项后在下方调整配色与不透明度", s, lx + 120, 100, 320, 18, 0, small_font),
+                true,
+                true,
+            );
             let list = unsafe {
                 wlist::create(
                     parent,
                     IDC_WIDGET_LIST,
                     sc(lx),
-                    sc(118 + TITLE_H),
-                    sc(544),
-                    sc(102),
+                    sc(124 + TITLE_H),
+                    sc(524),
+                    sc(132),
                     font,
                     font_bold,
                     sc(100) as f32 / 100.0,
@@ -2565,42 +2849,69 @@ impl SettingsPanel {
             };
             add(list, false, false);
             add(
-                make("BUTTON", "", btn_s, lx, 234, 240, 30, IDC_WIDGET_KIND, font),
+                make("BUTTON", "", btn_s, lx, 266, 232, 30, IDC_WIDGET_KIND, font),
                 false,
                 false,
             );
-            add(make("BUTTON", "+ 添加到桌面", btn_s, lx + 252, 232, 118, 32, IDC_ADD_WIDGET, font), false, false);
-            add(make("BUTTON", "隐藏", btn_s, lx + 376, 232, 78, 32, IDC_W_TOGGLE_HIDE, font), false, false);
-            add(make("BUTTON", "移除", btn_s, lx + 460, 232, 84, 32, IDC_REMOVE_WIDGET, font), false, false);
+            add(make("BUTTON", "+ 添加", btn_s, lx + 240, 264, 96, 32, IDC_ADD_WIDGET, font), false, false);
+            add(make("BUTTON", "隐藏", btn_s, lx + 344, 264, 84, 32, IDC_W_TOGGLE_HIDE, font), false, false);
+            add(make("BUTTON", "移除", btn_s, lx + 436, 264, 88, 32, IDC_REMOVE_WIDGET, font), false, false);
 
-            // 统一配色区：标题栏 / 边框 / 底色 / 强调色 + 重置
-            add(make("STATIC", "标题栏", s, lx, 308, 48, 20, 0, font), true, false);
-            add(make("BUTTON", "", btn_s, lx + 50, 304, 112, 26, IDC_W_HEADER_BTN, font), false, false);
-            add(make("STATIC", "边框", s, lx + 174, 308, 34, 20, 0, font), true, false);
-            add(make("BUTTON", "", btn_s, lx + 210, 304, 112, 26, IDC_W_BORDER_BTN, font), false, false);
-            add(make("STATIC", "底色", s, lx + 334, 308, 34, 20, 0, font), true, false);
-            add(make("BUTTON", "", btn_s, lx + 370, 304, 112, 26, IDC_W_BG_BTN, font), false, false);
-            add(make("BUTTON", "重置", btn_s, lx + 492, 304, 52, 26, IDC_W_COLOR_RESET, font), false, false);
+            let w_op = slider::create(
+                parent,
+                IDC_W_OPACITY,
+                sc(lx + 394),
+                sc(314 + TITLE_H),
+                sc(130),
+                sc(32),
+                10.0,
+                100.0,
+                75.0,
+                1.0,
+                0,
+                "%",
+                font,
+                self.dpi.load(Ordering::Relaxed) as f32 / 96.0,
+            );
+            add(w_op, false, false);
 
-            add(make("STATIC", "强调色", s, lx, 344, 48, 20, 0, font), true, false);
-            add(make("BUTTON", "", btn_s, lx + 50, 340, 102, 26, IDC_W_ACCENT_BTN, font), false, false);
-            add(make("STATIC", "不透明度", s, lx + 160, 344, 58, 20, 0, font), true, false);
-            add(make("EDIT", "", s | WS_TABSTOP.0, lx + 226, 343, 44, 20, IDC_W_OPACITY, font), false, false);
-            add(make("STATIC", "%", s, lx + 282, 344, 16, 20, 0, small_font), true, true);
-            add(make("BUTTON", "应用到同类", btn_s, lx + 306, 340, 114, 26, IDC_W_APPLY_KIND, font), false, false);
-            add(make("BUTTON", "应用到全部", btn_s, lx + 430, 340, 114, 26, IDC_W_APPLY_ALL, font), false, false);
+            // 卡片 2：当前选中项的样式
+            add(make("STATIC", "样式", s, lx, 322, 60, 20, 0, font_bold), true, false);
+            add(
+                make("STATIC", "当前未选中", s, lx + 82, 322, 260, 20, IDC_W_SEL_TITLE, font),
+                true,
+                false,
+            );
+            add(make("STATIC", "不透明度", s, lx + 330, 322, 58, 20, 0, small_font), true, true);
 
-            add(make("STATIC", "标题 / 路径", s, lx, 400, 74, 20, 0, font), true, false);
-            add(make("EDIT", "", s | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 86, 400, 344, 20, IDC_W_TODO, font), false, false);
-            add(make("BUTTON", "更新当前", btn_s, lx + 446, 396, 98, 28, IDC_W_UPDATE, font), false, false);
+            add(make("STATIC", "标题栏", s, lx, 360, 48, 20, 0, font), true, false);
+            add(make("BUTTON", "", btn_s, lx + 50, 356, 112, 26, IDC_W_HEADER_BTN, font), false, false);
+            add(make("STATIC", "边框", s, lx + 174, 360, 34, 20, 0, font), true, false);
+            add(make("BUTTON", "", btn_s, lx + 210, 356, 112, 26, IDC_W_BORDER_BTN, font), false, false);
+            add(make("STATIC", "底色", s, lx + 334, 360, 34, 20, 0, font), true, false);
+            add(make("BUTTON", "", btn_s, lx + 370, 356, 112, 26, IDC_W_BG_BTN, font), false, false);
+            add(make("BUTTON", "重置", btn_s, lx + 492, 356, 52, 26, IDC_W_COLOR_RESET, font), false, false);
+
+            add(make("STATIC", "强调色", s, lx, 398, 48, 20, 0, font), true, false);
+            add(make("BUTTON", "", btn_s, lx + 50, 394, 102, 26, IDC_W_ACCENT_BTN, font), false, false);
+            add(make("STATIC", "标题 / 路径", s, lx + 168, 398, 74, 20, 0, font), true, false);
+            add(
+                make("EDIT", "", s | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 246, 398, 176, 20, IDC_W_TODO, font),
+                false,
+                false,
+            );
+            add(make("BUTTON", "更新", btn_s, lx + 430, 394, 94, 28, IDC_W_UPDATE, font), false, false);
+
+            add(make("BUTTON", "应用到同类", btn_s, lx + 246, 436, 136, 28, IDC_W_APPLY_KIND, font), false, false);
+            add(make("BUTTON", "应用到全部", btn_s, lx + 390, 436, 134, 28, IDC_W_APPLY_ALL, font), false, false);
             add(
                 make(
                     "STATIC",
-                    "配色可更新当前、同类或全部；右键小部件还能隐藏或单独调整样式",
+                    "配色只影响外观，标题/路径才改内容",
                     s,
                     lx,
-                    444,
-                    544,
+                    442,
+                    220,
                     18,
                     0,
                     small_font,
@@ -2654,19 +2965,6 @@ impl SettingsPanel {
         combo::register(
             IDC_FX_INTENSITY,
             ["柔和", "标准", "绚丽"].iter().map(|s| s.to_string()).collect(),
-        );
-        combo::register(
-            IDC_TB_ALPHA,
-            [
-                "20%（通透）",
-                "40%（轻盈）",
-                "60%（均衡）",
-                "80%（浓厚）",
-                "100%（不透明）",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
         );
         combo::register(
             IDC_WIDGET_KIND,
