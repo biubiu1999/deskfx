@@ -15,11 +15,10 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject,
+    BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
+    FillRect, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, SetWindowRgn,
     SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE,
     DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -477,13 +476,9 @@ impl SettingsPanel {
                 &dark as *const u32 as *const c_void,
                 std::mem::size_of::<u32>() as u32,
             );
-            let corner = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &corner as *const _ as *const c_void,
-                std::mem::size_of_val(&corner) as u32,
-            );
+            // Win11（22000+）用 DWM 原生圆角，带抗锯齿；Win10 没有这个能力（属性调用即使
+            // 返回成功也不生效），等窗口尺寸确定后用窗口区域裁出圆角。
+            let native_round = crate::win::windows_build() >= 22000;
             let caption_color: u32 = p0.caption;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -533,6 +528,12 @@ impl SettingsPanel {
                 outer_h,
                 SWP_NOZORDER,
             );
+
+            if !native_round {
+                // 窗口外框自带 8px 左右的边框内缩，区域半径要比想要的视觉圆角大一些，
+                // 这样裁掉边框后，肉眼看到的客户区圆角约 10px。
+                round_window_region(hwnd, sc(18));
+            }
 
             let font = make_font(-sc(14), 400);
             let font_bold = make_font(-sc(14), 600);
@@ -2526,6 +2527,24 @@ unsafe fn dark_control_theme(h: HWND, theme: &str) {
     }
     let name = wide(theme);
     let _ = SetWindowTheme(h, PCWSTR(name.as_ptr()), PCWSTR::null());
+}
+
+/// Win10 没有 DWM 圆角属性，用圆角窗口区域把矩形外框裁出弧度。
+/// 区域交给系统后由窗口持有，不要自行 DeleteObject。
+unsafe fn round_window_region(hwnd: HWND, radius: i32) {
+    let mut r = RECT::default();
+    if GetWindowRect(hwnd, &mut r).is_err() {
+        return;
+    }
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let d = (radius.max(4) * 2).min(w).min(h);
+    let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
+    if !region.is_invalid() {
+        let _ = SetWindowRgn(hwnd, region, true);
+    }
 }
 
 unsafe fn make_font(height: i32, weight: i32) -> HFONT {
