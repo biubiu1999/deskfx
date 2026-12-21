@@ -12,16 +12,18 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    InvalidateRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject,
+    SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE,
-    DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::Graphics::GdiPlus::{
     FillModeWinding, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
@@ -38,21 +40,21 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, S
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DrawIconEx, GetDlgItem, GetWindowLongPtrW, GetWindowTextW,
-    RegisterClassW, SendMessageW, SetDlgItemTextW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
-    CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CS_HREDRAW, CS_VREDRAW, DI_NORMAL,
-    ES_AUTOHSCROLL, GWL_USERDATA, HMENU, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
-    LBN_SELCHANGE, LBS_NOTIFY, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DRAWITEM, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WNDCLASSW, WS_CAPTION,
-    WS_CHILD,
-    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, DefWindowProcW, DrawIconEx, GetClientRect, GetCursorPos, GetDlgItem, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    RegisterClassW, SendMessageW, SetClassLongPtrW, SetDlgItemTextW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL,
+    CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CS_HREDRAW, CS_VREDRAW,
+    DI_NORMAL, ES_AUTOHSCROLL, GCLP_HBRBACKGROUND, GWL_USERDATA, HMENU, LB_ADDSTRING, LB_GETCURSEL,
+    LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LBS_NOTIFY, SWP_NOZORDER, SW_HIDE,
+    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_PAINT, WM_PRINTCLIENT,
+    WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::config::{
-    Config, MonitorWallpaperConfig, MouseEffectKind, ScaleMode, TaskbarStyle, WallpaperConfig,
-    WallpaperMode, WidgetConfig, WidgetKind,
+    Config, MonitorWallpaperConfig, MouseEffectKind, ScaleMode, TaskbarStyle, UiTheme,
+    WallpaperConfig, WallpaperMode, WidgetConfig, WidgetKind,
 };
 use crate::logger::{log_info, log_warn};
 use crate::taskbar::TaskbarManager;
@@ -131,38 +133,156 @@ const IDC_STATUS: i32 = 499;
 const IDC_APPLY: i32 = 403;
 const IDC_CLOSE: i32 = 404;
 
-// 深色 Graphite Ink 配色（COLORREF = 0x00BBGGRR）
-const CR_CANVAS: u32 = 0x001E_1610; // #10161E 画布
-const CR_SIDEBAR: u32 = 0x0026_1C14; // #141C26 侧栏
-const CR_CARD: u32 = 0x0028_1E16; // #161E28 卡片
-const CR_TEXT: u32 = 0x00F6_EFE9; // #E9EFF6 主文字
-const CR_MUTED: u32 = 0x00C7_B6A7; // #A7B6C7 次文字
-const CR_ACCENT: u32 = 0x00FF_9E5E; // #5E9EFF 强调色
+// 主题选择（Tab 4）
+const IDC_THEME_DARK: i32 = 410;
+const IDC_THEME_LIGHT: i32 = 411;
 
-// GDI+ ARGB 配色（0xAARRGGBB）
-const ARGB_SIDEBAR: u32 = 0xFF14_1C26;
-const ARGB_DIVIDER: u32 = 0xFF21_2B38;
-const ARGB_ROW_SEP: u32 = 0xFF1F_2937;
-const ARGB_CARD_BG: u32 = 0xFF16_1E28;
-const ARGB_CARD_BORDER: u32 = 0xFF2A_3546;
-const ARGB_CARD_SHADOW: u32 = 0x1A00_0000;
-const ARGB_CARD_HILITE: u32 = 0x12FF_FFFF;
-const ARGB_INPUT_BG: u32 = 0xFF0F_151D;
-const ARGB_INPUT_BORDER: u32 = 0xFF30_3D4F;
-const ARGB_SEG_TRACK: u32 = 0xFF11_1821;
-const ARGB_ACCENT: u32 = 0xFF5E_9EFF;
-const ARGB_ACCENT_DARK: u32 = 0xFF46_82F0;
-const ARGB_ACCENT_SOFT: u32 = 0xFF1F_2C41;
-const ARGB_TOGGLE_OFF: u32 = 0xFF3A_4757;
-const ARGB_BTN_BG: u32 = 0xFF1B_2431;
-const ARGB_BTN_PRESSED: u32 = 0xFF27_323F;
-const ARGB_BTN_BORDER: u32 = 0xFF2E_3A4B;
-const ARGB_DANGER_BG: u32 = 0xFF2B_1A20;
-const ARGB_DANGER_BORDER: u32 = 0xFF5C_2A33;
-const ARGB_NAV_ICON: u32 = 0xFF8C_9CAC;
-const CR_DISABLED_TEXT: u32 = 0x009A_8878; // #78889A
-const CR_DANGER_TEXT: u32 = 0x0094_8AF0; // #F08A94
-const CR_INPUT: u32 = 0x001D_150F; // #0F151D 输入框底色
+// Tab 3 额外按钮
+const IDC_W_TOGGLE_HIDE: i32 = 315;
+
+/// 设置面板配色板：深色 Graphite Ink / 浅色 Paper Mist 两套，运行时可切换。
+/// `cr_*` 为 COLORREF（0x00BBGGRR，GDI 用），`argb_*` 为 GDI+ 的 0xAARRGGBB。
+#[derive(Clone, Copy)]
+struct Pal {
+    cr_canvas: u32,
+    cr_sidebar: u32,
+    cr_card: u32,
+    cr_text: u32,
+    cr_muted: u32,
+    cr_accent: u32,
+    cr_disabled_text: u32,
+    cr_danger_text: u32,
+    cr_input: u32,
+    argb_sidebar: u32,
+    argb_divider: u32,
+    argb_row_sep: u32,
+    argb_card_bg: u32,
+    argb_card_border: u32,
+    argb_card_shadow: u32,
+    argb_card_hilite: u32,
+    argb_input_bg: u32,
+    argb_input_border: u32,
+    argb_seg_track: u32,
+    argb_accent: u32,
+    argb_accent_dark: u32,
+    argb_accent_soft: u32,
+    argb_toggle_off: u32,
+    argb_btn_bg: u32,
+    argb_btn_pressed: u32,
+    argb_btn_border: u32,
+    argb_danger_bg: u32,
+    argb_danger_border: u32,
+    argb_danger_pressed: u32,
+    argb_btn_disabled_bg: u32,
+    argb_btn_disabled_border: u32,
+    argb_swatch_ring: u32,
+    argb_knob: u32,
+    argb_nav_icon: u32,
+    /// 标题栏底色（DWM DWMWA_CAPTION_COLOR，COLORREF）
+    caption: u32,
+    /// 窗口描边（DWM DWMWA_BORDER_COLOR，COLORREF）
+    border: u32,
+}
+
+/// 深色 Graphite Ink
+const PAL_DARK: Pal = Pal {
+    cr_canvas: 0x001E_1610,        // #10161E 画布
+    cr_sidebar: 0x0026_1C14,       // #141C26 侧栏
+    cr_card: 0x0028_1E16,          // #161E28 卡片
+    cr_text: 0x00F6_EFE9,          // #E9EFF6 主文字
+    cr_muted: 0x00C7_B6A7,         // #A7B6C7 次文字
+    cr_accent: 0x00FF_9E5E,        // #5E9EFF 强调色
+    cr_disabled_text: 0x009A_8878, // #78889A
+    cr_danger_text: 0x0094_8AF0,   // #F08A94
+    cr_input: 0x001D_150F,         // #0F151D 输入框底色
+    argb_sidebar: 0xFF14_1C26,
+    argb_divider: 0xFF21_2B38,
+    argb_row_sep: 0xFF1F_2937,
+    argb_card_bg: 0xFF16_1E28,
+    argb_card_border: 0xFF2A_3546,
+    argb_card_shadow: 0x1A00_0000,
+    argb_card_hilite: 0x12FF_FFFF,
+    argb_input_bg: 0xFF0F_151D,
+    argb_input_border: 0xFF30_3D4F,
+    argb_seg_track: 0xFF11_1821,
+    argb_accent: 0xFF5E_9EFF,
+    argb_accent_dark: 0xFF46_82F0,
+    argb_accent_soft: 0xFF1F_2C41,
+    argb_toggle_off: 0xFF3A_4757,
+    argb_btn_bg: 0xFF1B_2431,
+    argb_btn_pressed: 0xFF27_323F,
+    argb_btn_border: 0xFF2E_3A4B,
+    argb_danger_bg: 0xFF2B_1A20,
+    argb_danger_border: 0xFF5C_2A33,
+    argb_danger_pressed: 0xFF3A_2229,
+    argb_btn_disabled_bg: 0xFF17_1F29,
+    argb_btn_disabled_border: 0xFF23_2E3C,
+    argb_swatch_ring: 0x40FF_FFFF,
+    argb_knob: 0xFFF2_F6FA,
+    argb_nav_icon: 0xFF8C_9CAC,
+    caption: 0x0020_1710,          // #101720（标题栏比画布略亮）
+    border: 0x0046_352A,           // #2A3546
+};
+
+/// 浅色 Paper Mist
+const PAL_LIGHT: Pal = Pal {
+    cr_canvas: 0x00FC_FAF7,        // #F7FAFC 画布（极浅灰蓝）
+    cr_sidebar: 0x00FA_F6F3,       // #F3F6FA 侧栏
+    cr_card: 0x00FF_FFFF,          // #FFFFFF 卡片
+    cr_text: 0x0028_1810,          // #101828 主文字
+    cr_muted: 0x0070_5A4A,         // #4A5A70 次文字
+    cr_accent: 0x00EB_6F2F,        // #2F6FEB 强调色
+    cr_disabled_text: 0x00A0_8A7B, // #7B8AA0
+    cr_danger_text: 0x003E_2BD0,   // #D02B3E
+    cr_input: 0x00FC_F9F7,         // #F7F9FC 输入框底色
+    argb_sidebar: 0xFFF3_F6FA,
+    argb_divider: 0xFFE1_E8F0,
+    argb_row_sep: 0xFFEC_F1F6,
+    argb_card_bg: 0xFFFF_FFFF,
+    argb_card_border: 0xFFD9_E2EC,
+    argb_card_shadow: 0x1400_0000,
+    argb_card_hilite: 0x00FF_FFFF,
+    argb_input_bg: 0xFFF7_F9FC,
+    argb_input_border: 0xFFCF_D9E5,
+    argb_seg_track: 0xFFEA_EFF5,
+    argb_accent: 0xFF2F_6FEB,
+    argb_accent_dark: 0xFF1F_5AD0,
+    argb_accent_soft: 0xFFE3_EDFF,
+    argb_toggle_off: 0xFFC6_D1DE,
+    argb_btn_bg: 0xFFFF_FFFF,
+    argb_btn_pressed: 0xFFEA_F0F7,
+    argb_btn_border: 0xFFD6_E0EA,
+    argb_danger_bg: 0xFFFD_ECEE,
+    argb_danger_border: 0xFFF3_C3C8,
+    argb_danger_pressed: 0xFFF7_D2D6,
+    argb_btn_disabled_bg: 0xFFF1_F4F8,
+    argb_btn_disabled_border: 0xFFE4_EBF2,
+    argb_swatch_ring: 0x3300_0000,
+    argb_knob: 0xFFFF_FFFF,
+    argb_nav_icon: 0xFF6B_7B90,
+    caption: 0x00FA_F6F3,          // #F3F6FA
+    border: 0x00EC_E2D9,           // #D9E2EC
+};
+
+/// 当前生效的主题（0 = 深色，1 = 浅色），由 `apply_theme` 维护。
+static THEME_LIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// 读取当前配色板（Copy，无锁）。
+fn pal() -> Pal {
+    if THEME_LIGHT.load(Ordering::Relaxed) == 1 {
+        PAL_LIGHT
+    } else {
+        PAL_DARK
+    }
+}
+
+fn palette_of(light: bool) -> Pal {
+    if light {
+        PAL_LIGHT
+    } else {
+        PAL_DARK
+    }
+}
 
 const SPEED_VALUES: [f32; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const SPEED_LABELS: [&str; 7] = [
@@ -228,6 +348,7 @@ struct UiState {
     w_bg_rgb: u32,
     autostart: bool,
     start_min: bool,
+    ui_theme: UiTheme,
 }
 
 impl Default for UiState {
@@ -250,6 +371,7 @@ impl Default for UiState {
             w_bg_rgb: 0,
             autostart: false,
             start_min: false,
+            ui_theme: UiTheme::Dark,
         }
     }
 }
@@ -267,9 +389,9 @@ pub struct SettingsPanel {
     ui: Mutex<UiState>,
     controls: Mutex<TabControls>,
     custom_colors: Mutex<[COLORREF; 16]>,
-    canvas_brush: HBRUSH,
-    card_brush: HBRUSH,
-    input_brush: HBRUSH,
+    canvas_brush: AtomicUsize,
+    card_brush: AtomicUsize,
+    input_brush: AtomicUsize,
     font: HFONT,
     font_bold: HFONT,
     title_font: HFONT,
@@ -304,11 +426,17 @@ impl SettingsPanel {
             .map(|c| c.wallpaper.clone())
             .unwrap_or_default();
         let initial_monitors = enumerate_monitors();
+        let initial_light = shared
+            .lock()
+            .map(|c| matches!(c.general.ui_theme, UiTheme::Light))
+            .unwrap_or(false);
+        THEME_LIGHT.store(if initial_light { 1 } else { 0 }, Ordering::Relaxed);
+        let p0 = palette_of(initial_light);
 
         unsafe {
-            let canvas_brush = CreateSolidBrush(COLORREF(CR_CANVAS));
-            let card_brush = CreateSolidBrush(COLORREF(CR_CARD));
-            let input_brush = CreateSolidBrush(COLORREF(CR_INPUT)); // #0F151D
+            let canvas_brush = CreateSolidBrush(COLORREF(p0.cr_canvas));
+            let card_brush = CreateSolidBrush(COLORREF(p0.cr_card));
+            let input_brush = CreateSolidBrush(COLORREF(p0.cr_input));
             let app_icon = load_app_icon(0);
 
             let cls_name = wide(PANEL_CLASS);
@@ -341,8 +469,8 @@ impl SettingsPanel {
             )
             .map_err(|e| format!("创建设置面板失败: {e:?}"))?;
 
-            // Win11 深色标题栏 + 圆角窗口 + 描边（沿用 Graphite Ink 配色）
-            let dark: u32 = 1;
+            // 标题栏配色跟随当前主题（深色 Graphite Ink / 浅色 Paper Mist）
+            let dark: u32 = if initial_light { 0 } else { 1 };
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -356,14 +484,14 @@ impl SettingsPanel {
                 &corner as *const _ as *const c_void,
                 std::mem::size_of_val(&corner) as u32,
             );
-            let caption_color: u32 = CR_CANVAS;
+            let caption_color: u32 = p0.caption;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_CAPTION_COLOR,
                 &caption_color as *const u32 as *const c_void,
                 std::mem::size_of::<u32>() as u32,
             );
-            let border_color: u32 = 0x002A_3546; // #2A3546
+            let border_color: u32 = p0.border;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR,
@@ -373,14 +501,37 @@ impl SettingsPanel {
 
             let dpi = (GetDpiForWindow(hwnd) as i32).max(96);
             let sc = |v: i32| v * dpi / 96;
+            // 用“客户区”尺寸定窗口大小：窗口样式带的标题栏/边框会吃掉高度，直接给 WIN_H 会把底部操作栏和版本号裁掉
+            let mut wr = RECT::default();
+            let mut cr = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut wr);
+            let _ = GetClientRect(hwnd, &mut cr);
+            let extra_w = (wr.right - wr.left) - (cr.right - cr.left);
+            let extra_h = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+            let outer_w = sc(WIN_W) + extra_w.max(0);
+            let outer_h = sc(WIN_H) + extra_h.max(0);
+            // 定位到鼠标所在显示器的中央，避免多屏时总弹在“别的那块屏的左上角”
+            let mut cursor = POINT::default();
+            let _ = GetCursorPos(&mut cursor);
+            let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let (mut px, mut py) = (140, 70);
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let work = mi.rcWork;
+                px = work.left + ((work.right - work.left) - outer_w) / 2;
+                py = work.top + ((work.bottom - work.top) - outer_h) / 2;
+            }
             let _ = SetWindowPos(
                 hwnd,
                 HWND(std::ptr::null_mut()),
-                0,
-                0,
-                sc(WIN_W),
-                sc(WIN_H),
-                SWP_NOMOVE | SWP_NOZORDER,
+                px,
+                py,
+                outer_w,
+                outer_h,
+                SWP_NOZORDER,
             );
 
             let font = make_font(-sc(14), 400);
@@ -406,9 +557,9 @@ impl SettingsPanel {
                     muted_labels: Vec::new(),
                 }),
                 custom_colors: Mutex::new([COLORREF(0x00FF_FFFF); 16]),
-                canvas_brush,
-                card_brush,
-                input_brush,
+                canvas_brush: AtomicUsize::new(canvas_brush.0 as usize),
+                card_brush: AtomicUsize::new(card_brush.0 as usize),
+                input_brush: AtomicUsize::new(input_brush.0 as usize),
                 font,
                 font_bold,
                 title_font,
@@ -434,8 +585,127 @@ impl SettingsPanel {
     }
 
 
+    fn canvas_brush(&self) -> HBRUSH {
+        HBRUSH(self.canvas_brush.load(Ordering::Relaxed) as *mut c_void)
+    }
+
+    fn card_brush(&self) -> HBRUSH {
+        HBRUSH(self.card_brush.load(Ordering::Relaxed) as *mut c_void)
+    }
+
+    fn input_brush(&self) -> HBRUSH {
+        HBRUSH(self.input_brush.load(Ordering::Relaxed) as *mut c_void)
+    }
+
     fn sc(&self, v: i32) -> i32 {
         v * self.dpi.load(Ordering::Relaxed) / 96
+    }
+
+    /// 切换界面主题：重建画刷、重设标题栏与原生控件主题，并整体重绘。
+    pub fn apply_theme(&self, light: bool) {
+        THEME_LIGHT.store(if light { 1 } else { 0 }, Ordering::Relaxed);
+        let p = palette_of(light);
+        let h = self.hwnd();
+        if h.0.is_null() {
+            return;
+        }
+        unsafe {
+            let nb_canvas = CreateSolidBrush(COLORREF(p.cr_canvas));
+            let nb_card = CreateSolidBrush(COLORREF(p.cr_card));
+            let nb_input = CreateSolidBrush(COLORREF(p.cr_input));
+            let old_canvas = self.canvas_brush();
+            let old_card = self.card_brush();
+            let old_input = self.input_brush();
+            self.canvas_brush.store(nb_canvas.0 as usize, Ordering::Relaxed);
+            self.card_brush.store(nb_card.0 as usize, Ordering::Relaxed);
+            self.input_brush.store(nb_input.0 as usize, Ordering::Relaxed);
+            // 窗口类背景刷同步换新，避免用到已删除的画刷
+            let _ = SetClassLongPtrW(h, GCLP_HBRBACKGROUND, nb_canvas.0 as isize);
+            if !old_canvas.0.is_null() {
+                let _ = DeleteObject(old_canvas);
+            }
+            if !old_card.0.is_null() {
+                let _ = DeleteObject(old_card);
+            }
+            if !old_input.0.is_null() {
+                let _ = DeleteObject(old_input);
+            }
+
+            let dark: u32 = if light { 0 } else { 1 };
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let caption_color: u32 = p.caption;
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_CAPTION_COLOR,
+                &caption_color as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let border_color: u32 = p.border;
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_BORDER_COLOR,
+                &border_color as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+
+            self.apply_control_themes(light);
+            self.repaint_all();
+        }
+    }
+
+    /// 让原生控件（下拉框 / 输入框 / 列表框）跟随当前主题。
+    unsafe fn apply_control_themes(&self, light: bool) {
+        let parent = self.hwnd();
+        if parent.0.is_null() {
+            return;
+        }
+        let (combo_theme, edit_theme) = if light {
+            ("", "")
+        } else {
+            ("DarkMode_CFD", "DarkMode_Explorer")
+        };
+        for id in [
+            IDC_MONITOR_SEL,
+            IDC_SPEED,
+            IDC_FPS,
+            IDC_FX_INTENSITY,
+            IDC_TB_ALPHA,
+            IDC_WIDGET_KIND,
+        ] {
+            dark_control_theme(dlg(parent, id), combo_theme);
+        }
+        for id in [IDC_PATH, IDC_W_OPACITY, IDC_W_TODO, IDC_WIDGET_LIST] {
+            dark_control_theme(dlg(parent, id), edit_theme);
+        }
+    }
+
+    /// 主题切换后整体重绘（窗口 + 全部子控件）。
+    fn repaint_all(&self) {
+        let h = self.hwnd();
+        unsafe {
+            let list: Vec<HWND> = {
+                let c = self.controls.lock().unwrap();
+                c.pages
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .chain(c.card_labels.iter().copied())
+                    .chain(c.muted_labels.iter().copied())
+                    .collect()
+            };
+            for c in list {
+                let _ = InvalidateRect(c, None, BOOL(1));
+            }
+            for id in [IDC_STATUS, IDC_APPLY, IDC_CLOSE] {
+                let _ = InvalidateRect(dlg(h, id), None, BOOL(1));
+            }
+            let _ = InvalidateRect(h, None, BOOL(1));
+        }
     }
 
     pub fn show(&self) {
@@ -491,6 +761,7 @@ impl SettingsPanel {
         *self.monitors.lock().unwrap() = monitors.clone();
         *self.draft_wallpaper.lock().unwrap() = cfg.wallpaper.clone();
         self.selected_mon_idx.store(0, Ordering::Relaxed);
+        let theme = cfg.general.ui_theme;
 
         {
             let mut ui = self.ui.lock().unwrap();
@@ -504,6 +775,12 @@ impl SettingsPanel {
             ui.tb_max_opaque = cfg.taskbar.opaque_when_maximized;
             ui.autostart = cfg.general.autostart;
             ui.start_min = cfg.general.start_minimized;
+            ui.ui_theme = cfg.general.ui_theme;
+        }
+
+        // 配置中的界面主题与当前生效主题不一致时同步切换
+        if (THEME_LIGHT.load(Ordering::Relaxed) == 1) != matches!(theme, UiTheme::Light) {
+            self.apply_theme(matches!(theme, UiTheme::Light));
         }
 
         let h = self.hwnd();
@@ -782,6 +1059,11 @@ impl SettingsPanel {
                 _ => format!("{}×{}", w.w, w.h),
             };
             let text = format!("#{}  {}  ·  {}", i + 1, w.kind.label(), extra);
+            let text = if w.hidden {
+                format!("{text}   [已隐藏]")
+            } else {
+                text
+            };
             let ws = wide(&text);
             SendMessageW(lb, LB_ADDSTRING, WPARAM(0), LPARAM(ws.as_ptr() as isize));
         }
@@ -797,6 +1079,26 @@ impl SettingsPanel {
             set_text(h, IDC_W_OPACITY, "75");
             set_text(h, IDC_W_TODO, "");
         }
+        self.refresh_hide_button();
+    }
+
+    /// 根据列表当前选中项，把“隐藏 / 恢复”按钮改成正确的动作文案。
+    unsafe fn refresh_hide_button(&self) {
+        let h = self.hwnd();
+        if h.0.is_null() {
+            return;
+        }
+        let idx = SendMessageW(dlg(h, IDC_WIDGET_LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+        let hidden = if idx >= 0 {
+            self.shared
+                .lock()
+                .map(|c| c.widgets.get(idx as usize).map(|w| w.hidden).unwrap_or(false))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        set_text(h, IDC_W_TOGGLE_HIDE, if hidden { "恢复" } else { "隐藏" });
+        let _ = InvalidateRect(dlg(h, IDC_W_TOGGLE_HIDE), None, BOOL(1));
     }
 
     unsafe fn load_widget_editor(&self, w: &WidgetConfig) {
@@ -987,6 +1289,28 @@ impl SettingsPanel {
                     let _ = InvalidateRect(dlg(h, bid), None, BOOL(1));
                 }
             }
+            IDC_THEME_DARK | IDC_THEME_LIGHT => {
+                let theme = if id == IDC_THEME_LIGHT {
+                    UiTheme::Light
+                } else {
+                    UiTheme::Dark
+                };
+                self.ui.lock().unwrap().ui_theme = theme;
+                {
+                    let mut cfg = self.shared.lock().unwrap();
+                    cfg.general.ui_theme = theme;
+                }
+                crate::app::save_config();
+                self.apply_theme(theme == UiTheme::Light);
+                for bid in [IDC_THEME_DARK, IDC_THEME_LIGHT] {
+                    let _ = InvalidateRect(dlg(h, bid), None, BOOL(1));
+                }
+                self.set_status(if theme == UiTheme::Light {
+                    "已切换到浅色主题（可随时切回深色）"
+                } else {
+                    "已切换到深色主题"
+                });
+            }
             IDC_AUTOSTART => {
                 let mut ui = self.ui.lock().unwrap();
                 ui.autostart = !ui.autostart;
@@ -1109,6 +1433,7 @@ impl SettingsPanel {
                         }
                     }
                 }
+                self.refresh_hide_button();
             }
             IDC_W_UPDATE => {
                 let idx =
@@ -1215,6 +1540,32 @@ impl SettingsPanel {
                     }
                 }
             }
+            IDC_W_TOGGLE_HIDE => {
+                let idx =
+                    SendMessageW(dlg(h, IDC_WIDGET_LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                if idx >= 0 {
+                    let (snapshot, now_hidden, label) = {
+                        let mut cfg = self.shared.lock().unwrap();
+                        let mut now_hidden = false;
+                        let mut label = String::new();
+                        if let Some(w) = cfg.widgets.get_mut(idx as usize) {
+                            w.hidden = !w.hidden;
+                            now_hidden = w.hidden;
+                            label = w.kind.label().to_string();
+                        }
+                        (cfg.clone(), now_hidden, label)
+                    };
+                    crate::app::save_config();
+                    crate::app::notify_config_changed();
+                    self.refresh_widget_list(&snapshot);
+                    let msg = if now_hidden {
+                        format!("已隐藏「{label}」，可在本列表选中后点“恢复”重新显示")
+                    } else {
+                        format!("已重新显示「{label}」")
+                    };
+                    self.set_status(&msg);
+                }
+            }
             IDC_APPLY => self.apply_from_ui(),
             IDC_CLOSE => self.hide(),
             _ => {}
@@ -1310,14 +1661,14 @@ impl SettingsPanel {
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
 
             // 左侧导航栏底色 + 分隔线
-            gdip_fill_rect(g, 0.0, 0.0, sc(SIDEBAR_W) as f32, sc(WIN_H) as f32, ARGB_SIDEBAR);
+            gdip_fill_rect(g, 0.0, 0.0, sc(SIDEBAR_W) as f32, sc(WIN_H) as f32, pal().argb_sidebar);
             gdip_fill_rect(
                 g,
                 sc(SIDEBAR_W) as f32,
                 0.0,
                 1.0,
                 sc(WIN_H) as f32,
-                ARGB_DIVIDER,
+                pal().argb_divider,
             );
             // 底部操作栏上分隔线
             gdip_fill_rect(
@@ -1326,7 +1677,7 @@ impl SettingsPanel {
                 sc(496) as f32,
                 sc(WIN_W - SIDEBAR_W) as f32,
                 1.0,
-                ARGB_DIVIDER,
+                pal().argb_divider,
             );
 
             // 顶部品牌区与内容区之间的细分割线
@@ -1336,7 +1687,7 @@ impl SettingsPanel {
                 sc(68) as f32,
                 sc(SIDEBAR_W) as f32,
                 1.0,
-                ARGB_DIVIDER,
+                pal().argb_divider,
             );
             gdip_fill_rect(
                 g,
@@ -1344,7 +1695,7 @@ impl SettingsPanel {
                 sc(76) as f32,
                 sc(WIN_W - SIDEBAR_W) as f32,
                 1.0,
-                ARGB_DIVIDER,
+                pal().argb_divider,
             );
             // 页签标题左侧的强调色竖条
             gdip_fill_round_rect(
@@ -1354,7 +1705,7 @@ impl SettingsPanel {
                 sc(3) as f32,
                 sc(18) as f32,
                 1.5,
-                ARGB_ACCENT,
+                pal().argb_accent,
             );
 
             // 右侧主区域白卡片
@@ -1365,13 +1716,13 @@ impl SettingsPanel {
                 0 => {
                     // 卡片1：显示器与多屏策略
                     gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(112) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(142) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(142) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
                     // 卡片2：壁纸源与播放参数
                     gdip_elevated_card(g, cx, sc(208) as f32, cw, sc(272) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(260) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(312) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(366) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(422) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(260) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(312) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(366) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(422) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
                     // 路径圆角输入槽
                     gdip_input_box(
                         g,
@@ -1384,19 +1735,19 @@ impl SettingsPanel {
                 }
                 1 => {
                     gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(248) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(144) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(204) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(266) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(144) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(204) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(266) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
                 }
                 2 => {
                     gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(224) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(162) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(228) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(162) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(228) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
                 }
                 3 => {
                     gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(196) as f32, r);
                     gdip_elevated_card(g, cx, sc(290) as f32, cw, sc(198) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(382) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(382) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
                     // 不透明度 + 标题/路径输入槽
                     gdip_input_box(
                         g,
@@ -1416,8 +1767,9 @@ impl SettingsPanel {
                     );
                 }
                 _ => {
-                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(146) as f32, r);
-                    gdip_fill_rect(g, cx + sc(18) as f32, sc(156) as f32, cw - sc(36) as f32, 1.0, ARGB_ROW_SEP);
+                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(238) as f32, r);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(156) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(228) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
                 }
             }
             let _ = GdipDeleteGraphics(g);
@@ -1442,7 +1794,7 @@ impl SettingsPanel {
             hdc,
             "DeskFX",
             self.brand_font,
-            CR_TEXT,
+            pal().cr_text,
             RECT {
                 left: sc(60),
                 top: sc(18),
@@ -1455,7 +1807,7 @@ impl SettingsPanel {
             hdc,
             "桌面美学工作室",
             self.small_font,
-            CR_MUTED,
+            pal().cr_muted,
             RECT {
                 left: sc(60),
                 top: sc(40),
@@ -1470,7 +1822,7 @@ impl SettingsPanel {
             hdc,
             "DeskFX v0.1.0",
             self.small_font,
-            CR_MUTED,
+            pal().cr_muted,
             RECT {
                 left: sc(20),
                 top: sc(552),
@@ -1486,7 +1838,7 @@ impl SettingsPanel {
             hdc,
             page_title,
             self.title_font,
-            CR_TEXT,
+            pal().cr_text,
             RECT {
                 left: sc(SIDEBAR_W + 26),
                 top: sc(18),
@@ -1499,7 +1851,7 @@ impl SettingsPanel {
             hdc,
             page_desc,
             self.small_font,
-            CR_MUTED,
+            pal().cr_muted,
             RECT {
                 left: sc(SIDEBAR_W + 26),
                 top: sc(48),
@@ -1521,11 +1873,11 @@ impl SettingsPanel {
 
         let is_nav = (IDC_NAV_WALLPAPER..=IDC_NAV_GENERAL).contains(&id);
         let bg_brush = if is_nav {
-            CreateSolidBrush(COLORREF(CR_SIDEBAR))
+            CreateSolidBrush(COLORREF(pal().cr_sidebar))
         } else if id == IDC_APPLY || id == IDC_CLOSE {
-            self.canvas_brush
+            self.canvas_brush()
         } else {
-            self.card_brush
+            self.card_brush()
         };
         let _ = FillRect(hdc, &rc, bg_brush);
         if is_nav {
@@ -1552,7 +1904,7 @@ impl SettingsPanel {
             let radius = sc(8) as f32;
             if has_g {
                 if active {
-                    gdip_fill_round_rect(g, x, y, w, h, radius, ARGB_ACCENT_SOFT);
+                    gdip_fill_round_rect(g, x, y, w, h, radius, pal().argb_accent_soft);
                     gdip_fill_round_rect(
                         g,
                         x + 2.0,
@@ -1560,12 +1912,12 @@ impl SettingsPanel {
                         sc(3) as f32,
                         h * 0.52,
                         2.0,
-                        ARGB_ACCENT,
+                        pal().argb_accent,
                     );
                 } else if pressed {
-                    gdip_fill_round_rect(g, x, y, w, h, radius, ARGB_BTN_PRESSED);
+                    gdip_fill_round_rect(g, x, y, w, h, radius, pal().argb_btn_pressed);
                 }
-                let icon_col = if active { ARGB_ACCENT } else { ARGB_NAV_ICON };
+                let icon_col = if active { pal().argb_accent } else { pal().argb_nav_icon };
                 draw_nav_icon(g, idx, rc.left as f32 + sc(16) as f32, rc.top as f32 + h * 0.5, sc(14) as f32, icon_col);
             }
             let txt_rc = RECT {
@@ -1579,7 +1931,7 @@ impl SettingsPanel {
                 hdc,
                 label,
                 if active { self.font_bold } else { self.font },
-                if active { CR_ACCENT } else { CR_TEXT },
+                if active { pal().cr_accent } else { pal().cr_text },
                 txt_rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
@@ -1597,15 +1949,15 @@ impl SettingsPanel {
                 let tx = rc.left as f32 + (w - track_w) * 0.5;
                 let ty = rc.top as f32 + (h - track_h) * 0.5;
                 let track_col = if on {
-                    if pressed { ARGB_ACCENT_DARK } else { ARGB_ACCENT }
+                    if pressed { pal().argb_accent_dark } else { pal().argb_accent }
                 } else {
-                    ARGB_TOGGLE_OFF
+                    pal().argb_toggle_off
                 };
                 gdip_fill_round_rect(g, tx, ty, track_w, track_h, track_h * 0.5, track_col);
                 let pad = sc(3) as f32;
                 let knob = track_h - pad * 2.0;
                 let kx = if on { tx + track_w - pad - knob } else { tx + pad };
-                gdip_fill_circle(g, kx, ty + pad, knob, 0xFFF2_F6FA);
+                gdip_fill_circle(g, kx, ty + pad, knob, pal().argb_knob);
                 let _ = GdipDeleteGraphics(g);
             }
             return;
@@ -1616,12 +1968,12 @@ impl SettingsPanel {
             let radius = sc(7) as f32;
             if has_g {
                 if active {
-                    gdip_fill_round_rect(g, x, y, w, h, radius, ARGB_ACCENT_SOFT);
-                    gdip_stroke_round_rect(g, x, y, w, h, radius, 1.0, ARGB_ACCENT);
+                    gdip_fill_round_rect(g, x, y, w, h, radius, pal().argb_accent_soft);
+                    gdip_stroke_round_rect(g, x, y, w, h, radius, 1.0, pal().argb_accent);
                 } else {
-                    let bg = if pressed { ARGB_BTN_PRESSED } else { ARGB_SEG_TRACK };
+                    let bg = if pressed { pal().argb_btn_pressed } else { pal().argb_seg_track };
                     gdip_fill_round_rect(g, x, y, w, h, radius, bg);
-                    gdip_stroke_round_rect(g, x, y, w, h, radius, 1.0, ARGB_CARD_BORDER);
+                    gdip_stroke_round_rect(g, x, y, w, h, radius, 1.0, pal().argb_card_border);
                 }
                 let _ = GdipDeleteGraphics(g);
             }
@@ -1629,7 +1981,7 @@ impl SettingsPanel {
                 hdc,
                 label,
                 if active { self.font_bold } else { self.font },
-                if active { CR_ACCENT } else { CR_TEXT },
+                if active { pal().cr_accent } else { pal().cr_text },
                 rc,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
@@ -1640,15 +1992,15 @@ impl SettingsPanel {
         if let Some((rgb, is_default)) = self.swatch_color(id) {
             let radius = sc(7) as f32;
             if has_g {
-                let bg = if pressed { ARGB_BTN_PRESSED } else { ARGB_INPUT_BG };
+                let bg = if pressed { pal().argb_btn_pressed } else { pal().argb_input_bg };
                 gdip_fill_round_rect(g, x, y, w, h, radius, bg);
-                gdip_stroke_round_rect(g, x, y, w, h, radius, 1.0, ARGB_INPUT_BORDER);
+                gdip_stroke_round_rect(g, x, y, w, h, radius, 1.0, pal().argb_input_border);
                 // 左侧彩色圆点
                 let dot = sc(16) as f32;
                 let dx = rc.left as f32 + sc(8) as f32;
                 let dy = rc.top as f32 + (h - dot) * 0.5;
                 gdip_fill_circle(g, dx, dy, dot, 0xFF00_0000 | (rgb & 0x00FF_FFFF));
-                gdip_stroke_circle(g, dx, dy, dot, 1.0, 0x40FF_FFFF);
+                gdip_stroke_circle(g, dx, dy, dot, 1.0, pal().argb_swatch_ring);
                 let _ = GdipDeleteGraphics(g);
             }
             let hex = if is_default {
@@ -1666,7 +2018,7 @@ impl SettingsPanel {
                 hdc,
                 &hex,
                 self.font,
-                if is_default { CR_MUTED } else { CR_TEXT },
+                if is_default { pal().cr_muted } else { pal().cr_text },
                 txt_rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
@@ -1678,16 +2030,16 @@ impl SettingsPanel {
         let is_danger = id == IDC_REMOVE_WIDGET;
         let radius = sc(8) as f32;
         let (fill, border, text_color) = if disabled {
-            (0xFF17_1F29, 0xFF23_2E3C, CR_DISABLED_TEXT)
+            (pal().argb_btn_disabled_bg, pal().argb_btn_disabled_border, pal().cr_disabled_text)
         } else if is_primary {
-            let bg = if pressed { ARGB_ACCENT_DARK } else { ARGB_ACCENT };
+            let bg = if pressed { pal().argb_accent_dark } else { pal().argb_accent };
             (bg, bg, 0x00FF_FFFF)
         } else if is_danger {
-            let bg = if pressed { 0xFF3A_2229 } else { ARGB_DANGER_BG };
-            (bg, ARGB_DANGER_BORDER, CR_DANGER_TEXT)
+            let bg = if pressed { pal().argb_danger_pressed } else { pal().argb_danger_bg };
+            (bg, pal().argb_danger_border, pal().cr_danger_text)
         } else {
-            let bg = if pressed { ARGB_BTN_PRESSED } else { ARGB_BTN_BG };
-            (bg, ARGB_BTN_BORDER, CR_TEXT)
+            let bg = if pressed { pal().argb_btn_pressed } else { pal().argb_btn_bg };
+            (bg, pal().argb_btn_border, pal().cr_text)
         };
 
         if has_g {
@@ -1738,6 +2090,8 @@ impl SettingsPanel {
             IDC_TB_BLUR => Some(("磨砂", ui.tb_style == TaskbarStyle::Blur)),
             IDC_TB_ACRYLIC => Some(("亚克力", ui.tb_style == TaskbarStyle::Acrylic)),
             IDC_TB_OPAQUE => Some(("纯色", ui.tb_style == TaskbarStyle::Opaque)),
+            IDC_THEME_DARK => Some(("深色", ui.ui_theme == UiTheme::Dark)),
+            IDC_THEME_LIGHT => Some(("浅色", ui.ui_theme == UiTheme::Light)),
             _ => None,
         }
     }
@@ -2038,8 +2392,9 @@ impl SettingsPanel {
                 false,
                 false,
             );
-            add(make("BUTTON", "+ 添加到桌面", btn_s, lx + 252, 232, 138, 32, IDC_ADD_WIDGET, font), false, false);
-            add(make("BUTTON", "移除选中", btn_s, lx + 402, 232, 142, 32, IDC_REMOVE_WIDGET, font), false, false);
+            add(make("BUTTON", "+ 添加到桌面", btn_s, lx + 252, 232, 118, 32, IDC_ADD_WIDGET, font), false, false);
+            add(make("BUTTON", "隐藏", btn_s, lx + 376, 232, 78, 32, IDC_W_TOGGLE_HIDE, font), false, false);
+            add(make("BUTTON", "移除", btn_s, lx + 460, 232, 84, 32, IDC_REMOVE_WIDGET, font), false, false);
 
             // 统一配色区：标题栏 / 边框 / 底色 / 强调色 + 重置
             add(make("STATIC", "标题栏", s, lx, 308, 48, 20, 0, font), true, false);
@@ -2064,7 +2419,7 @@ impl SettingsPanel {
             add(
                 make(
                     "STATIC",
-                    "配色支持更新当前、同类或全部小部件；桌面右键也可单独调整单个小部件",
+                    "配色可更新当前、同类或全部；右键小部件还能隐藏或单独调整样式",
                     s,
                     lx,
                     444,
@@ -2097,6 +2452,11 @@ impl SettingsPanel {
             add(make("STATIC", "启动后静默最小化到系统托盘", s, lx, 174, 280, 20, 0, font_bold), true, false);
             add(make("STATIC", "不弹出设置窗口，双击托盘图标可随时唤出", s, lx, 194, 420, 18, 0, small_font), true, true);
             add(make("BUTTON", "", btn_s, lx + 498, 176, 46, 28, IDC_START_MIN, font), false, false);
+
+            add(make("STATIC", "界面主题", s, lx, 246, 220, 20, 0, font_bold), true, false);
+            add(make("STATIC", "浅色适合白天办公，切换后立即生效并记住选择", s, lx, 266, 340, 18, 0, small_font), true, true);
+            add(make("BUTTON", "", btn_s, lx + 400, 244, 72, 30, IDC_THEME_DARK, font), false, false);
+            add(make("BUTTON", "", btn_s, lx + 476, 244, 68, 30, IDC_THEME_LIGHT, font), false, false);
         }
 
         drop(controls);
@@ -2115,21 +2475,9 @@ impl SettingsPanel {
         fill_combo(dlg(parent, IDC_WIDGET_KIND), &w_labels);
         SendMessageW(dlg(parent, IDC_WIDGET_KIND), CB_SETCURSEL, WPARAM(0), LPARAM(0));
 
-        // 原生下拉框 / 输入框 / 列表框跟随深色面板，避免出现浅色方块
-        for id in [
-            IDC_MONITOR_SEL,
-            IDC_SPEED,
-            IDC_FPS,
-            IDC_FX_INTENSITY,
-            IDC_TB_ALPHA,
-            IDC_WIDGET_KIND,
-        ] {
-            dark_control_theme(dlg(parent, id), "DarkMode_CFD");
-        }
-        for id in [IDC_PATH, IDC_W_OPACITY, IDC_W_TODO] {
-            dark_control_theme(dlg(parent, id), "DarkMode_Explorer");
-        }
-        dark_control_theme(dlg(parent, IDC_WIDGET_LIST), "DarkMode_Explorer");
+        // 原生下拉框 / 输入框 / 列表框跟随当前主题，避免出现异色方块
+        let light = THEME_LIGHT.load(Ordering::Relaxed) == 1;
+        self.apply_control_themes(light);
     }
 
     fn is_card_label(&self, hwnd: HWND) -> bool {
@@ -2159,9 +2507,9 @@ impl SettingsPanel {
 impl Drop for SettingsPanel {
     fn drop(&mut self) {
         unsafe {
-            let _ = DeleteObject(self.canvas_brush);
-            let _ = DeleteObject(self.card_brush);
-            let _ = DeleteObject(self.input_brush);
+            let _ = DeleteObject(self.canvas_brush());
+            let _ = DeleteObject(self.card_brush());
+            let _ = DeleteObject(self.input_brush());
             let _ = DeleteObject(self.font);
             let _ = DeleteObject(self.font_bold);
             let _ = DeleteObject(self.title_font);
@@ -2369,15 +2717,15 @@ unsafe fn gdip_stroke_circle(g: *mut GpGraphics, x: f32, y: f32, d: f32, width: 
 
 unsafe fn gdip_elevated_card(g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, r: f32) {
     // 轻量底部投影 + 深色卡片 + 细描边 + 顶部一道极淡内高光（让卡片有厚度）
-    gdip_fill_round_rect(g, x, y + 2.0, w, h, r, ARGB_CARD_SHADOW);
-    gdip_fill_round_rect(g, x, y, w, h, r, ARGB_CARD_BG);
-    gdip_fill_round_rect(g, x + r * 0.6, y + 1.0, w - r * 1.2, 1.0, 0.5, ARGB_CARD_HILITE);
-    gdip_stroke_round_rect(g, x, y, w, h, r, 1.0, ARGB_CARD_BORDER);
+    gdip_fill_round_rect(g, x, y + 2.0, w, h, r, pal().argb_card_shadow);
+    gdip_fill_round_rect(g, x, y, w, h, r, pal().argb_card_bg);
+    gdip_fill_round_rect(g, x + r * 0.6, y + 1.0, w - r * 1.2, 1.0, 0.5, pal().argb_card_hilite);
+    gdip_stroke_round_rect(g, x, y, w, h, r, 1.0, pal().argb_card_border);
 }
 
 unsafe fn gdip_input_box(g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    gdip_fill_round_rect(g, x, y, w, h, r, ARGB_INPUT_BG);
-    gdip_stroke_round_rect(g, x, y, w, h, r, 1.0, ARGB_INPUT_BORDER);
+    gdip_fill_round_rect(g, x, y, w, h, r, pal().argb_input_bg);
+    gdip_stroke_round_rect(g, x, y, w, h, r, 1.0, pal().argb_input_border);
 }
 
 /// 绘制侧边栏极简线性图标（14px 基准）。
@@ -2475,18 +2823,18 @@ unsafe extern "system" fn panel_wnd_proc(
                 SetTextColor(
                     hdc,
                     COLORREF(if is_status {
-                        CR_ACCENT
+                        pal().cr_accent
                     } else if muted {
-                        CR_MUTED
+                        pal().cr_muted
                     } else {
-                        CR_TEXT
+                        pal().cr_text
                     }),
                 );
-                SetBkColor(hdc, COLORREF(if in_card { CR_CARD } else { CR_CANVAS }));
+                SetBkColor(hdc, COLORREF(if in_card { pal().cr_card } else { pal().cr_canvas }));
                 return LRESULT(if in_card {
-                    p.card_brush.0 as isize
+                    p.card_brush().0 as isize
                 } else {
-                    p.canvas_brush.0 as isize
+                    p.canvas_brush().0 as isize
                 });
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2494,18 +2842,18 @@ unsafe extern "system" fn panel_wnd_proc(
         WM_CTLCOLOREDIT => {
             if let Some(p) = panel_of(hwnd) {
                 let hdc = HDC(wparam.0 as *mut c_void);
-                SetTextColor(hdc, COLORREF(CR_TEXT));
-                SetBkColor(hdc, COLORREF(CR_INPUT));
-                return LRESULT(p.input_brush.0 as isize);
+                SetTextColor(hdc, COLORREF(pal().cr_text));
+                SetBkColor(hdc, COLORREF(pal().cr_input));
+                return LRESULT(p.input_brush().0 as isize);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CTLCOLORLISTBOX => {
             if let Some(p) = panel_of(hwnd) {
                 let hdc = HDC(wparam.0 as *mut c_void);
-                SetTextColor(hdc, COLORREF(CR_TEXT));
-                SetBkColor(hdc, COLORREF(CR_INPUT));
-                return LRESULT(p.input_brush.0 as isize);
+                SetTextColor(hdc, COLORREF(pal().cr_text));
+                SetBkColor(hdc, COLORREF(pal().cr_input));
+                return LRESULT(p.input_brush().0 as isize);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }

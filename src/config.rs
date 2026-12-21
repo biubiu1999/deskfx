@@ -329,6 +329,8 @@ pub struct WidgetConfig {
     pub on_top: bool,
     /// 是否锁定位置（锁定后不可拖动）
     pub locked: bool,
+    /// 是否单独隐藏该部件（隐藏后窗口不显示，可在设置面板恢复）
+    pub hidden: bool,
     /// 标题（用于记事本标题、图标分类盒名称、文件夹标题）
     pub title: String,
     /// 记事本正文（Note）或绑定的根目录路径（Dirs）
@@ -407,6 +409,7 @@ impl WidgetConfig {
             bg_color: 0,
             on_top: false,
             locked: false,
+            hidden: false,
             title,
             note,
             collapsed: false,
@@ -415,6 +418,17 @@ impl WidgetConfig {
             done,
         }
     }
+}
+
+/// 界面外观主题（设置面板 / 托盘菜单的多套配色）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTheme {
+    /// 深色 Graphite Ink
+    #[default]
+    Dark,
+    /// 浅色 Paper Mist
+    Light,
 }
 
 /// 全局设置。
@@ -429,6 +443,8 @@ pub struct GeneralConfig {
     pub pause_when_fullscreen: bool,
     /// 主题色（ARGB），用于界面与部件描边
     pub theme: u32,
+    /// 界面外观主题
+    pub ui_theme: UiTheme,
 }
 
 impl Default for GeneralConfig {
@@ -438,6 +454,7 @@ impl Default for GeneralConfig {
             start_minimized: false,
             pause_when_fullscreen: true,
             theme: 0xFF5B9BFF,
+            ui_theme: UiTheme::Dark,
         }
     }
 }

@@ -56,7 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{Config, DirViewMode, WidgetConfig, WidgetKind};
-use crate::logger::{log_error, log_warn};
+use crate::logger::{log_error, log_info, log_warn};
 use crate::widget::desktop_icons::{self, DesktopIconSnapshot};
 use crate::widget::kinds::{self, WidgetState};
 use crate::widget::surface::Surface;
@@ -84,6 +84,8 @@ const CMD_COLOR_HEADER: usize = 1050;
 const CMD_COLOR_BORDER: usize = 1051;
 const CMD_COLOR_RESET: usize = 1052;
 const CMD_COLOR_BG: usize = 1053;
+/// 隐藏当前小部件（可在设置面板「已添加的小部件」里恢复）
+const CMD_HIDE_SELF: usize = 1060;
 
 const CLSID_THIS_PC: &str = "{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 const CLSID_RECYCLE_BIN: &str = "{645FF040-5081-101B-9F08-00AA002F954E}";
@@ -241,9 +243,9 @@ impl WidgetWindow {
         unsafe {
             let interval = if is_folder { 500 } else { 1000 };
             SetTimer(hwnd, TIMER_REDRAW, interval, None);
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         me.render();
+        me.sync_visibility();
         Ok(me)
     }
 
@@ -315,7 +317,7 @@ impl WidgetWindow {
         let Some(bh) = self.backdrop_hwnd else {
             return;
         };
-        if self.cfg.kind != WidgetKind::Folder || self.cfg.collapsed || self.quick_hidden {
+        if self.cfg.kind != WidgetKind::Folder || self.cfg.collapsed || self.is_blanked() {
             unsafe {
                 let _ = ShowWindow(bh, SW_HIDE);
             }
@@ -349,7 +351,7 @@ impl WidgetWindow {
 
     /// 返回分组框展开且可见时的屏幕坐标、不透明度与自定义底色，供网页壁纸绘制底板。
     pub fn backdrop_rect_info(&self) -> Option<(i32, i32, i32, i32, f32, u32)> {
-        if self.cfg.kind != WidgetKind::Folder || self.cfg.collapsed || self.quick_hidden {
+        if self.cfg.kind != WidgetKind::Folder || self.cfg.collapsed || self.is_blanked() {
             return None;
         }
         Some((
@@ -364,7 +366,7 @@ impl WidgetWindow {
 
     /// 网页壁纸同步后将底板重新置回壁纸层顶层（仍在原生桌面图标层之下），避免被 WebView2 遮挡。
     pub fn raise_backdrop(&self) {
-        if self.cfg.kind != WidgetKind::Folder || self.cfg.collapsed || self.quick_hidden {
+        if self.cfg.kind != WidgetKind::Folder || self.cfg.collapsed || self.is_blanked() {
             return;
         }
         if let Some(bh) = self.backdrop_hwnd {
@@ -388,11 +390,19 @@ impl WidgetWindow {
             return;
         }
         self.quick_hidden = hidden;
+        self.sync_visibility();
+    }
+
+    /// 该部件当前是否应当不可见（单独隐藏 或 双击桌面快速隐藏）。
+    fn is_blanked(&self) -> bool {
+        self.cfg.hidden || self.quick_hidden
+    }
+
+    /// 按隐藏状态显示/隐藏部件窗口与其壁纸底板。
+    fn sync_visibility(&mut self) {
+        let hide = self.is_blanked();
         unsafe {
-            let _ = ShowWindow(
-                self.hwnd,
-                if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE },
-            );
+            let _ = ShowWindow(self.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
         self.sync_backdrop();
     }
@@ -471,6 +481,7 @@ impl WidgetWindow {
         let old_h = kinds::effective_height(&self.cfg);
         let resized = cfg.w != self.cfg.w || new_h != old_h;
         let kind_changed = cfg.kind != self.cfg.kind;
+        let was_hidden = self.cfg.hidden;
         self.cfg = cfg;
         if kind_changed {
             self.state = WidgetState::default();
@@ -480,8 +491,16 @@ impl WidgetWindow {
                 log_error(&format!("调整部件表面失败: {e}"));
             }
         }
+        // 单独隐藏的部件不做 z 序调整与重绘，避免被 SWP_SHOWWINDOW 重新显示
+        if self.cfg.hidden {
+            if !was_hidden {
+                self.sync_visibility();
+            }
+            return;
+        }
         self.apply_z_order();
         self.render();
+        self.sync_visibility();
     }
 
     /// 真正嵌入桌面图标宿主（`SetParent` + `WS_CHILD`）或切换为独立置顶窗口。
@@ -1094,6 +1113,10 @@ impl WidgetWindow {
     }
 
     fn on_timer(&mut self) {
+        // 单独隐藏的部件完全跳过周期任务（不排图标、不重绘）
+        if self.cfg.hidden {
+            return;
+        }
         match self.cfg.kind {
             WidgetKind::Note | WidgetKind::Dirs => {}
             WidgetKind::Folder => {
@@ -1406,7 +1429,9 @@ impl WidgetWindow {
             } else {
                 "移除此部件"
             });
+            let t_hide = wide("隐藏此部件");
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, CMD_HIDE_SELF, PCWSTR(t_hide.as_ptr()));
             let _ = AppendMenuW(menu, MF_STRING, CMD_REMOVE, PCWSTR(t_remove.as_ptr()));
 
             let _ = SetForegroundWindow(self.hwnd);
@@ -1515,6 +1540,17 @@ impl WidgetWindow {
                 self.render();
             }
             CMD_TOGGLE_TOP => self.cfg.on_top = !self.cfg.on_top,
+            CMD_HIDE_SELF => {
+                self.cfg.hidden = true;
+                self.persist_self();
+                self.sync_visibility();
+                log_info(&format!(
+                    "已隐藏第 {} 个桌面小部件（{}）",
+                    self.index + 1,
+                    self.cfg.kind.label()
+                ));
+                return;
+            }
             CMD_REMOVE => {
                 self.events
                     .lock()
