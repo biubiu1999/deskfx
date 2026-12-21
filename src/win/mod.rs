@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
     REG_VALUE_TYPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -501,40 +501,6 @@ pub fn find_desktop_icons_owner() -> Option<HWND> {
             return Some(owner);
         }
         FindWindowW(w!("Progman"), PCWSTR::null()).ok()
-    }
-}
-
-/// 读取 Windows 内部版本号（如 19045 / 22631），读不到返回 0。
-///
-/// 用来区分 Win10 与 Win11：`DWMWA_WINDOW_CORNER_PREFERENCE` 只有 Win11 才会真正生效，
-/// 而 Win10 上这个调用有时还会返回成功，所以不能靠返回值判断。
-pub fn windows_build() -> u32 {
-    unsafe {
-        let subkey = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
-        let val_name = wide("CurrentBuildNumber");
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
-        {
-            return 0;
-        }
-        let mut buf = [0u16; 32];
-        let mut cb = (buf.len() * 2) as u32;
-        let mut ty = REG_VALUE_TYPE::default();
-        let ok = RegQueryValueExW(
-            hkey,
-            PCWSTR(val_name.as_ptr()),
-            None,
-            Some(&mut ty),
-            Some(buf.as_mut_ptr() as *mut u8),
-            Some(&mut cb),
-        )
-        .is_ok();
-        let _ = RegCloseKey(hkey);
-        if !ok {
-            return 0;
-        }
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        String::from_utf16_lossy(&buf[..len]).trim().parse().unwrap_or(0)
     }
 }
 

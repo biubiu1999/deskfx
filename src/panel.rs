@@ -18,7 +18,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, SetWindowRgn,
+    FillRect, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, SelectObject,
+    SetWindowRgn,
     SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE,
     DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -28,26 +29,31 @@ use windows::Win32::Graphics::GdiPlus::{
     FillModeWinding, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
     GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
     GdipDeletePen, GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipFillEllipse, GdipFillPath,
-    GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpPen,
-    GpSolidFill, SmoothingModeAntiAlias, UnitPixel,
+    GdipSetSmoothingMode, GdipTranslateWorldTransform, GdiplusStartup, GdiplusStartupInput, GpBrush,
+    GpGraphics, GpPath, GpPen, GpSolidFill, MatrixOrderAppend, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows::Win32::UI::Controls::Dialogs::{
     ChooseColorW, GetOpenFileNameW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, OFN_FILEMUSTEXIST,
     OPENFILENAMEW,
 };
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, SetWindowTheme};
+use windows::Win32::UI::Controls::{
+    SetWindowTheme, DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, WM_MOUSELEAVE,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DrawIconEx, GetClientRect, GetCursorPos, GetDlgItem, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    RegisterClassW, SendMessageW, SetClassLongPtrW, SetDlgItemTextW, SetForegroundWindow,
+    CreateWindowExW, DefWindowProcW, DrawIconEx, GetCursorPos, GetDlgItem, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    PostMessageW, RegisterClassW, SendMessageW, SetClassLongPtrW, SetDlgItemTextW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL,
     CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CS_HREDRAW, CS_VREDRAW,
-    DI_NORMAL, ES_AUTOHSCROLL, GCLP_HBRBACKGROUND, GWL_USERDATA, HMENU, LB_ADDSTRING, LB_GETCURSEL,
+    DI_NORMAL, ES_AUTOHSCROLL, GCLP_HBRBACKGROUND, GWL_USERDATA, HMENU, HTCLIENT, HTCAPTION,
+    LB_ADDSTRING, LB_GETCURSEL,
     LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LBS_NOTIFY, SWP_NOZORDER, SW_HIDE,
-    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_PAINT, WM_PRINTCLIENT,
-    WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_SYSMENU,
+    SW_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PRINTCLIENT,
+    WM_SETFONT, WNDCLASSW, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_POPUP,
     WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -66,6 +72,8 @@ const PANEL_CLASS: &str = "DeskFXSettingsPanelModern";
 const WIN_W: i32 = 840;
 const WIN_H: i32 = 600;
 const SIDEBAR_W: i32 = 192;
+/// 自绘标题栏高度（客户区覆盖整个窗口，标题栏由面板自己画）
+const TITLE_H: i32 = 44;
 
 // 导航页签 ID（顺序对应 5 个侧边栏页签）
 const IDC_NAV_WALLPAPER: i32 = 1001;
@@ -379,6 +387,8 @@ pub struct SettingsPanel {
     hwnd: AtomicUsize,
     dpi: AtomicI32,
     active_tab: AtomicI32,
+    /// 标题栏悬停的按钮（0 = 无，1 = 最小化，2 = 关闭）
+    title_hover: AtomicI32,
     shared: Arc<Mutex<Config>>,
     wallpaper: Arc<Mutex<Option<Arc<WallpaperLayer>>>>,
     taskbar: Arc<TaskbarManager>,
@@ -451,9 +461,11 @@ impl SettingsPanel {
             let _ = RegisterClassW(&wc);
 
             let title = wide("DeskFX 设置");
-            let style = WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0;
+            // 无边框弹窗：没有系统标题栏/边框，DWM 不会在顶部再画一条浅色标题栏，
+            // 整个窗口（含圆角）都由面板自己绘制。WS_EX_APPWINDOW 保证它仍在任务栏和 Alt-Tab 里。
+            let style = WS_POPUP.0;
             let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(WS_EX_CONTROLPARENT.0),
+                WINDOW_EX_STYLE(WS_EX_CONTROLPARENT.0 | WS_EX_APPWINDOW.0),
                 PCWSTR(cls_name.as_ptr()),
                 PCWSTR(title.as_ptr()),
                 WINDOW_STYLE(style),
@@ -468,7 +480,8 @@ impl SettingsPanel {
             )
             .map_err(|e| format!("创建设置面板失败: {e:?}"))?;
 
-            // 标题栏配色跟随当前主题（深色 Graphite Ink / 浅色 Paper Mist）
+            // 标题栏与边框全部自绘（WM_NCCALCSIZE 把非客户区归零），
+            // DWM 的深色标题栏/标题颜色/边框颜色在这里已经没有意义，只保留圆角兜底。
             let dark: u32 = if initial_light { 0 } else { 1 };
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -476,35 +489,12 @@ impl SettingsPanel {
                 &dark as *const u32 as *const c_void,
                 std::mem::size_of::<u32>() as u32,
             );
-            // Win11（22000+）用 DWM 原生圆角，带抗锯齿；Win10 没有这个能力（属性调用即使
-            // 返回成功也不生效），等窗口尺寸确定后用窗口区域裁出圆角。
-            let native_round = crate::win::windows_build() >= 22000;
-            let caption_color: u32 = p0.caption;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_CAPTION_COLOR,
-                &caption_color as *const u32 as *const c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
-            let border_color: u32 = p0.border;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                &border_color as *const u32 as *const c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
 
             let dpi = (GetDpiForWindow(hwnd) as i32).max(96);
             let sc = |v: i32| v * dpi / 96;
-            // 用“客户区”尺寸定窗口大小：窗口样式带的标题栏/边框会吃掉高度，直接给 WIN_H 会把底部操作栏和版本号裁掉
-            let mut wr = RECT::default();
-            let mut cr = RECT::default();
-            let _ = GetWindowRect(hwnd, &mut wr);
-            let _ = GetClientRect(hwnd, &mut cr);
-            let extra_w = (wr.right - wr.left) - (cr.right - cr.left);
-            let extra_h = (wr.bottom - wr.top) - (cr.bottom - cr.top);
-            let outer_w = sc(WIN_W) + extra_w.max(0);
-            let outer_h = sc(WIN_H) + extra_h.max(0);
+            // 客户区覆盖整个窗口，所以窗口尺寸 = 面板尺寸 + 自绘标题栏
+            let outer_w = sc(WIN_W);
+            let outer_h = sc(WIN_H + TITLE_H);
             // 定位到鼠标所在显示器的中央，避免多屏时总弹在“别的那块屏的左上角”
             let mut cursor = POINT::default();
             let _ = GetCursorPos(&mut cursor);
@@ -529,11 +519,8 @@ impl SettingsPanel {
                 SWP_NOZORDER,
             );
 
-            if !native_round {
-                // 窗口外框自带 8px 左右的边框内缩，区域半径要比想要的视觉圆角大一些，
-                // 这样裁掉边框后，肉眼看到的客户区圆角约 10px。
-                round_window_region(hwnd, sc(18));
-            }
+            // 客户区就是整窗，圆角半径可以直接等于想要的视觉圆角
+            round_window_region(hwnd, sc(12));
 
             let font = make_font(-sc(14), 400);
             let font_bold = make_font(-sc(14), 600);
@@ -545,6 +532,7 @@ impl SettingsPanel {
                 hwnd: AtomicUsize::new(hwnd.0 as usize),
                 dpi: AtomicI32::new(dpi),
                 active_tab: AtomicI32::new(0),
+                title_hover: AtomicI32::new(0),
                 shared,
                 wallpaper,
                 taskbar,
@@ -600,6 +588,29 @@ impl SettingsPanel {
 
     fn sc(&self, v: i32) -> i32 {
         v * self.dpi.load(Ordering::Relaxed) / 96
+    }
+
+    /// 自绘标题栏按钮命中测试（0 = 非按钮，1 = 最小化，2 = 关闭）。
+    fn title_button_at(&self, x: i32, y: i32) -> i32 {
+        if y < 0 || y >= self.sc(TITLE_H) {
+            return 0;
+        }
+        let bw = self.sc(46);
+        let close_right = self.sc(WIN_W) - self.sc(4);
+        let close_left = close_right - bw;
+        let min_left = close_left - bw;
+        if x >= close_left && x < close_right {
+            2
+        } else if x >= min_left && x < close_left {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// 更新标题栏悬停按钮，返回是否发生变化（变化时调用方负责重绘）。
+    fn set_title_hover(&self, v: i32) -> bool {
+        self.title_hover.swap(v, Ordering::Relaxed) != v
     }
 
     /// 切换界面主题：重建画刷、重设标题栏与原生控件主题，并整体重绘。
@@ -1650,6 +1661,63 @@ impl SettingsPanel {
         let _ = EndPaint(h, &ps);
     }
 
+    /// 画自绘标题栏：左侧沿用侧栏底色、右侧沿用画布底色（两栏色块一直通到窗口顶部），
+    /// 右上角是自绘的最小化/关闭按钮。调用时世界坐标已下移 title_h，这里按 0..title_h 画即可。
+    unsafe fn paint_title_bar(&self, g: *mut GpGraphics, title_h: f32) {
+        let sc = |v: i32| self.sc(v);
+        let p = pal();
+        // 整条先铺画布底色，再把左侧沿侧栏色块铺满（两栏配色一直通到窗口顶部）
+        gdip_fill_rect(g, 0.0, 0.0, sc(WIN_W) as f32, title_h, cr_to_argb(p.cr_canvas));
+        gdip_fill_rect(g, 0.0, 0.0, sc(SIDEBAR_W) as f32, title_h, p.argb_sidebar);
+        gdip_fill_rect(g, sc(SIDEBAR_W) as f32, 0.0, 1.0, title_h, p.argb_divider);
+
+        let hover = self.title_hover.load(Ordering::Relaxed);
+        let bw = sc(46) as f32;
+        let cy = title_h / 2.0;
+        let close_cx = sc(WIN_W) as f32 - bw / 2.0 - sc(4) as f32;
+        let min_cx = close_cx - bw;
+
+        for (idx, cx) in [(1, min_cx), (2, close_cx)] {
+            let hovered = hover == idx;
+            if hovered {
+                let bg = if idx == 2 {
+                    p.argb_danger_bg
+                } else {
+                    p.argb_btn_pressed
+                };
+                gdip_fill_round_rect(
+                    g,
+                    cx - bw / 2.0 + sc(5) as f32,
+                    sc(8) as f32,
+                    bw - sc(10) as f32,
+                    title_h - sc(16) as f32,
+                    sc(6) as f32,
+                    bg,
+                );
+            }
+            let color = if hovered && idx == 2 {
+                cr_to_argb(p.cr_danger_text)
+            } else {
+                cr_to_argb(p.cr_muted)
+            };
+            let mut pen: *mut GpPen = std::ptr::null_mut();
+            let width = (sc(1) as f32).max(1.0) * 1.2;
+            if GdipCreatePen1(color, width, UnitPixel, &mut pen)
+                == windows::Win32::Graphics::GdiPlus::Status(0)
+                && !pen.is_null()
+            {
+                let d = sc(4) as f32;
+                if idx == 1 {
+                    let _ = GdipDrawLine(g, pen, cx - d, cy, cx + d, cy);
+                } else {
+                    let _ = GdipDrawLine(g, pen, cx - d, cy - d, cx + d, cy + d);
+                    let _ = GdipDrawLine(g, pen, cx + d, cy - d, cx - d, cy + d);
+                }
+                let _ = GdipDeletePen(pen);
+            }
+        }
+    }
+
     /// 把整块面板底板/卡片/文字画到任意 HDC（WM_PAINT 与 WM_PRINTCLIENT 共用）。
     unsafe fn paint_into(&self, hdc: HDC) {
         let sc = |v: i32| self.sc(v);
@@ -1660,6 +1728,22 @@ impl SettingsPanel {
             && !g.is_null()
         {
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+
+            // 自绘标题栏（两栏色块一直延伸到窗口顶部），之后所有原有内容整体下移
+            let title_h = sc(TITLE_H) as f32;
+            self.paint_title_bar(g, title_h);
+            // 整窗 1px 描边：窗口区域圆角没有抗锯齿，这圈描边把小卡片边缘“勾”干净
+            gdip_stroke_round_rect(
+                g,
+                0.5,
+                0.5,
+                sc(WIN_W) as f32 - 1.0,
+                sc(WIN_H + TITLE_H) as f32 - 1.0,
+                sc(12) as f32,
+                1.0,
+                pal().argb_card_border,
+            );
+            let _ = GdipTranslateWorldTransform(g, 0.0, title_h, MatrixOrderAppend);
 
             // 左侧导航栏底色 + 分隔线
             gdip_fill_rect(g, 0.0, 0.0, sc(SIDEBAR_W) as f32, sc(WIN_H) as f32, pal().argb_sidebar);
@@ -1776,12 +1860,15 @@ impl SettingsPanel {
             let _ = GdipDeleteGraphics(g);
         }
 
+        // GDI（图标/文字）不吃 GDI+ 世界变换，这里统一加一个标题栏高度的偏移
+        let ty = sc(TITLE_H);
+
         // 绘制品牌图标 + 标题
         let icon = load_app_icon(sc(32));
         let _ = DrawIconEx(
             hdc,
             sc(20),
-            sc(22),
+            sc(22) + ty,
             icon,
             sc(32),
             sc(32),
@@ -1798,9 +1885,9 @@ impl SettingsPanel {
             pal().cr_text,
             RECT {
                 left: sc(60),
-                top: sc(18),
+                top: sc(18) + ty,
                 right: sc(SIDEBAR_W - 10),
-                bottom: sc(42),
+                bottom: sc(42) + ty,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -1811,9 +1898,9 @@ impl SettingsPanel {
             pal().cr_muted,
             RECT {
                 left: sc(60),
-                top: sc(40),
+                top: sc(40) + ty,
                 right: sc(SIDEBAR_W - 10),
-                bottom: sc(58),
+                bottom: sc(58) + ty,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -1826,9 +1913,9 @@ impl SettingsPanel {
             pal().cr_muted,
             RECT {
                 left: sc(20),
-                top: sc(552),
+                top: sc(552) + ty,
                 right: sc(SIDEBAR_W - 10),
-                bottom: sc(572),
+                bottom: sc(572) + ty,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -1842,9 +1929,9 @@ impl SettingsPanel {
             pal().cr_text,
             RECT {
                 left: sc(SIDEBAR_W + 26),
-                top: sc(18),
+                top: sc(18) + ty,
                 right: sc(WIN_W - 24),
-                bottom: sc(46),
+                bottom: sc(46) + ty,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -1855,9 +1942,9 @@ impl SettingsPanel {
             pal().cr_muted,
             RECT {
                 left: sc(SIDEBAR_W + 26),
-                top: sc(48),
+                top: sc(48) + ty,
                 right: sc(WIN_W - 24),
-                bottom: sc(68),
+                bottom: sc(68) + ty,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -2135,7 +2222,7 @@ impl SettingsPanel {
                 PCWSTR(txt_w.as_ptr()),
                 WINDOW_STYLE(style),
                 sc(x),
-                sc(y),
+                sc(y + TITLE_H),
                 sc(w),
                 sc(h),
                 parent,
@@ -2747,6 +2834,14 @@ unsafe fn gdip_input_box(g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, r: 
     gdip_stroke_round_rect(g, x, y, w, h, r, 1.0, pal().argb_input_border);
 }
 
+/// COLORREF（0x00BBGGRR）转 GDI+ 的 ARGB（0xAARRGGBB）。
+fn cr_to_argb(cr: u32) -> u32 {
+    let r = cr & 0xFF;
+    let g = (cr >> 8) & 0xFF;
+    let b = (cr >> 16) & 0xFF;
+    0xFF00_0000 | (r << 16) | (g << 8) | b
+}
+
 /// 绘制侧边栏极简线性图标（14px 基准）。
 unsafe fn draw_nav_icon(g: *mut GpGraphics, idx: i32, cx: f32, cy: f32, size: f32, argb: u32) {
     let mut pen: *mut GpPen = std::ptr::null_mut();
@@ -2810,6 +2905,93 @@ unsafe extern "system" fn panel_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        // 客户区覆盖整个窗口：标题栏由面板自绘，窗口不再有系统标题栏
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 {
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        // 顶部自绘标题栏：按钮区接收客户区消息，其它区域交给系统拖动窗口
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            if let Some(p) = panel_of(hwnd) {
+                let ty = p.sc(TITLE_H);
+                if pt.y < ty {
+                    if p.title_button_at(pt.x, pt.y) != 0 {
+                        return LRESULT(HTCLIENT as isize);
+                    }
+                    return LRESULT(HTCAPTION as isize);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_LBUTTONDOWN => {
+            if let Some(p) = panel_of(hwnd) {
+                // 客户区消息里的 lparam 已经是客户区坐标，不能再 ScreenToClient
+                let pt = POINT {
+                    x: (lparam.0 & 0xFFFF) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                match p.title_button_at(pt.x, pt.y) {
+                    1 => {
+                        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                        return LRESULT(0);
+                    }
+                    2 => {
+                        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                        return LRESULT(0);
+                    }
+                    _ => {}
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_MOUSEMOVE => {
+            if let Some(p) = panel_of(hwnd) {
+                let pt = POINT {
+                    x: (lparam.0 & 0xFFFF) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                let hit = p.title_button_at(pt.x, pt.y);
+                if p.set_title_hover(hit) {
+                    let rc = RECT {
+                        left: 0,
+                        top: 0,
+                        right: p.sc(WIN_W),
+                        bottom: p.sc(TITLE_H),
+                    };
+                    let _ = InvalidateRect(hwnd, Some(&rc as *const RECT), false);
+                }
+                // 只跟踪一次离开事件，鼠标离开标题栏时清掉按钮高亮
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_MOUSELEAVE => {
+            if let Some(p) = panel_of(hwnd) {
+                if p.set_title_hover(0) {
+                    let rc = RECT {
+                        left: 0,
+                        top: 0,
+                        right: p.sc(WIN_W),
+                        bottom: p.sc(TITLE_H),
+                    };
+                    let _ = InvalidateRect(hwnd, Some(&rc as *const RECT), false);
+                }
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             if let Some(p) = panel_of(hwnd) {
                 p.on_paint();
