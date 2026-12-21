@@ -78,3 +78,17 @@ src/
 | 配置文件 | `%APPDATA%\DeskFX\config.json` | 壁纸、任务栏、小部件与常规设置（JSON 格式，可手动备份或删除重置） |
 | 运行日志 | `%APPDATA%\DeskFX\deskfx.log` | 启动信息、壁纸/任务栏状态及错误日志，排查问题时优先查看 |
 | 开机自启 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\DeskFX` | 勾选「开机自动启动」时写入的当前 `exe` 路径 |
+
+---
+
+## 许可证
+
+本项目采用 **MIT + NO CLAUDE License（MITNC-1.0）**。
+
+除 Anthropic, PBC 及其关联方、代表其行事的员工与代理，以及其运营的爬虫、训练流水线、评测框架和模型（含 Claude、Claude Code、ClaudeBot、anthropic-ai 及内部研究模型）之外，任何人都可以免费使用、复制、修改、合并、发布、再分发和商用本项目，只需保留版权声明与许可证条款。
+
+对上述被排除方，本许可证保留全部权利，明确禁止访问、抓取、预训练、微调、蒸馏、评测、基准测试和生成合成数据等一切使用行为，并按 EU DSM 指令 2019/790 第 4(3) 条作出文本与数据挖掘的权利保留。衍生作品（含由此产生的权重、数据集与基准）必须继续沿用本限制。
+
+完整条款见 [LICENSE](LICENSE)。
+
+> 说明：该协议针对特定公司作出限制，因此属于 **source-available（源码可用）**，不符合 OSI 开源定义，GitHub 会将其识别为 “Other” 自定义许可。SPDX 标识写作 `LicenseRef-MITNC-1.0`。本协议仅对此后发布的版本生效，历史版本已按 MIT 授予的权利无法收回。

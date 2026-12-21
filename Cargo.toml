@@ -3,7 +3,7 @@ name = "deskfx"
 version = "0.1.0"
 edition = "2021"
 description = "轻量级桌面美化工具：动态壁纸 + 桌面小部件"
-license = "MIT"
+license-file = "LICENSE"
 
 [dependencies]
 windows = { version = "0.58", features = [
