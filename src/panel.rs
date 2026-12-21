@@ -18,20 +18,21 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, SelectObject,
-    SetWindowRgn, RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
-    SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, DT_CALCRECT,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE,
-    DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, InvalidateRect,
+    MonitorFromPoint, RedrawWindow, ScreenToClient, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CALCRECT, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN,
+    RDW_INVALIDATE, RDW_UPDATENOW, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::Graphics::GdiPlus::{
     FillModeWinding, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath,
     GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath,
     GdipDeletePen, GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipFillEllipse, GdipFillPath,
-    GdipSetSmoothingMode, GdipTranslateWorldTransform, GdiplusStartup, GdiplusStartupInput, GpBrush,
-    GpGraphics, GpPath, GpPen, GpSolidFill, MatrixOrderAppend, SmoothingModeAntiAlias, UnitPixel,
+    GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipTranslateWorldTransform, GdiplusStartup,
+    GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpPen, GpSolidFill, MatrixOrderAppend,
+    PixelOffsetModeHighQuality, SmoothingModeAntiAlias, UnitPixel,
 };
 use windows::Win32::UI::Controls::Dialogs::{
     ChooseColorW, GetOpenFileNameW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, OFN_FILEMUSTEXIST,
@@ -43,16 +44,16 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DrawIconEx, GetCursorPos, GetDlgItem, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    PostMessageW, RegisterClassW, SendMessageW, SetClassLongPtrW, SetDlgItemTextW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, BS_OWNERDRAW, CS_HREDRAW, CS_VREDRAW,
-    DI_NORMAL, ES_AUTOHSCROLL, GCLP_HBRBACKGROUND, GWL_USERDATA, HMENU, HTCLIENT, HTCAPTION,
-    SWP_NOZORDER, SW_HIDE,
-    SW_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PRINTCLIENT,
-    WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_POPUP,
-    WS_TABSTOP, WS_VISIBLE, KillTimer, SetTimer,
+    CreateWindowExW, DefWindowProcW, DrawIconEx, GetClientRect, GetCursorPos, GetDlgItem,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, KillTimer, PostMessageW, RegisterClassW,
+    SendMessageW, SetClassLongPtrW, SetDlgItemTextW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, BS_OWNERDRAW, CS_HREDRAW, CS_VREDRAW, DI_NORMAL,
+    ES_AUTOHSCROLL, GCLP_HBRBACKGROUND, GWL_USERDATA, HMENU, HTCAPTION, HTCLIENT, SWP_NOZORDER,
+    SW_HIDE, SW_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
+    WM_PRINTCLIENT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_POPUP, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::config::{
@@ -501,9 +502,9 @@ impl SettingsPanel {
             let _ = RegisterClassW(&wc);
 
             let title = wide("DeskFX 设置");
-            // 无边框弹窗：没有系统标题栏/边框，DWM 不会在顶部再画一条浅色标题栏，
-            // 整个窗口（含圆角）都由面板自己绘制。WS_EX_APPWINDOW 保证它仍在任务栏和 Alt-Tab 里。
-            let style = WS_POPUP.0;
+            // 无边框窗口：保留 WS_THICKFRAME | WS_CAPTION 让 Win11 DWM 原生抗锯齿圆角与阴影生效，
+            // 同时通过 WM_NCCALCSIZE 归零隐藏原生标题栏/边框；WS_CLIPCHILDREN 防止父窗口重绘覆盖子控件。
+            let style = WS_POPUP.0 | WS_THICKFRAME.0 | WS_CAPTION.0 | WS_CLIPCHILDREN.0;
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(WS_EX_CONTROLPARENT.0 | WS_EX_APPWINDOW.0),
                 PCWSTR(cls_name.as_ptr()),
@@ -799,24 +800,25 @@ impl SettingsPanel {
             if tab == 0 {
                 self.apply_mode_visibility(mode);
             }
-            // 只有预览页需要持续动画，其余页停掉定时器省电
-            if tab == 1 || tab == 2 {
+            // 只有鼠标互动页（tab == 1）需要 30 FPS 动画；任务栏预览为静态，改为按需重绘
+            if tab == 1 {
                 let _ = SetTimer(h, TIMER_PREVIEW, 33, None);
             } else {
                 let _ = KillTimer(h, TIMER_PREVIEW);
             }
-            let _ = InvalidateRect(h, None, BOOL(1));
+            let _ = InvalidateRect(h, None, BOOL(0));
         }
     }
 
-    /// 右下角浮动提示：替代原来底部常驻状态栏，1.8s 后自动淡出。
+    /// 右下角浮动提示：替代原来底部常驻状态栏，1.8s 后一次性定时隐藏，避免高频重绘闪烁。
     fn set_status(&self, msg: &str) {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(1800);
         *self.toast.lock().unwrap() = Some((msg.to_string(), until));
         unsafe {
             let h = self.hwnd();
             if !h.0.is_null() {
-                let _ = SetTimer(h, TIMER_TOAST, 90, None);
+                let _ = KillTimer(h, TIMER_TOAST);
+                let _ = SetTimer(h, TIMER_TOAST, 1800, None);
                 self.invalidate_toast();
             }
         }
@@ -840,51 +842,50 @@ impl SettingsPanel {
         let sc = |v: i32| self.sc(v);
         let rc = RECT {
             left: sc(SIDEBAR_W + 18),
-            top: sc(WIN_H - 62),
+            top: sc(TITLE_H + WIN_H - 56),
             right: sc(WIN_W - 18),
-            bottom: sc(WIN_H - 10),
+            bottom: sc(TITLE_H + WIN_H - 4),
         };
         let _ = InvalidateRect(h, Some(&rc as *const RECT), false);
     }
 
-    /// 定时器回调：Toast 过期清理 + 去抖落地。
+    /// 局部重绘鼠标互动或任务栏实时预览区域（与 paint_into 绘制坐标严格对齐）。
+    unsafe fn invalidate_preview(&self, tab: i32) {
+        let h = self.hwnd();
+        if h.0.is_null() {
+            return;
+        }
+        let sc = |v: i32| self.sc(v);
+        let hgt = if tab == 1 { 70 } else { 52 };
+        let rc = RECT {
+            left: sc(SIDEBAR_W + 36),
+            top: sc(TITLE_H + 226 - 4),
+            right: sc(SIDEBAR_W + 598),
+            bottom: sc(TITLE_H + 226 + hgt + 4),
+        };
+        let _ = InvalidateRect(h, Some(&rc), BOOL(0));
+    }
+
+    /// 定时器回调：Toast 过期清理 + 去抖落地 + 鼠标预览动画。
     unsafe fn on_timer(&self, id: usize) {
         let h = self.hwnd();
         if id == TIMER_TOAST {
-            let expired = self
-                .toast
-                .lock()
-                .map(|t| t.as_ref().map(|(_, u)| std::time::Instant::now() >= *u).unwrap_or(true))
-                .unwrap_or(true);
+            let _ = KillTimer(h, TIMER_TOAST);
+            *self.toast.lock().unwrap() = None;
             self.invalidate_toast();
-            if expired {
-                *self.toast.lock().unwrap() = None;
-                let _ = KillTimer(h, TIMER_TOAST);
-                self.invalidate_toast();
-            }
         } else if id == TIMER_APPLY {
             let _ = KillTimer(h, TIMER_APPLY);
             self.apply_from_ui();
         } else if id == TIMER_PREVIEW {
             let tab = self.active_tab.load(Ordering::Relaxed);
-            if tab != 1 && tab != 2 {
+            if tab != 1 {
                 let _ = KillTimer(h, TIMER_PREVIEW);
                 return;
             }
             let mut ph = self.preview_phase.lock().unwrap();
             *ph = (*ph + 0.045) % 1.0;
             drop(ph);
-            // 只重绘预览区域，避免整窗重绘带来的抖动
-            let dpi = self.dpi.load(Ordering::Relaxed);
-            let s = |v: i32| v * dpi / 96;
-            let (y, hgt) = if tab == 1 { (226, 70) } else { (226, 52) };
-            let rc = RECT {
-                left: s(SIDEBAR_W + 30),
-                top: s(y + TITLE_H - 6),
-                right: s(SIDEBAR_W + 544),
-                bottom: s(y + hgt + TITLE_H + 6),
-            };
-            let _ = InvalidateRect(h, Some(&rc), BOOL(0));
+            self.invalidate_preview(1);
         }
     }
 
@@ -1150,13 +1151,14 @@ impl SettingsPanel {
         for id in [IDC_LBL_PAUSE, IDC_LBL_PAUSE_DESC, IDC_PAUSE_FS] {
             show(id, is_vid);
         }
-        // 子控件显隐后会留下旧像素，强制整块重绘把残留擦掉
+        // 子控件显隐后重绘整个客户区（主窗口已双缓冲，无需 RDW_ERASE 避免闪烁）
         let _ = RedrawWindow(
             h,
             None,
             None,
-            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        );    }
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    }
 
     unsafe fn refresh_monitor_combo_labels(&self) {
         let h = self.hwnd();
@@ -1304,13 +1306,14 @@ impl SettingsPanel {
         set_text(h, IDC_W_TODO, &field);
     }
 
-    /// 自绘滑块拖动结束：写回交互状态并刷新预览区域。
+    /// 自绘滑块拖动结束：写回交互状态并按需局部刷新预览区域。
     unsafe fn on_slider_changed(&self, id: i32) {
         let h = self.hwnd();
         match id {
             IDC_TB_ALPHA => {
                 let v = slider::value_of(dlg(h, IDC_TB_ALPHA)).clamp(0.0, 100.0);
                 self.ui.lock().unwrap().tb_alpha = (v / 100.0 * 255.0).round() as u32;
+                self.invalidate_preview(2);
             }
             IDC_W_OPACITY => {
                 let v = slider::value_of(dlg(h, IDC_W_OPACITY)).clamp(10.0, 100.0);
@@ -1318,7 +1321,6 @@ impl SettingsPanel {
             }
             _ => return,
         }
-        let _ = InvalidateRect(h, None, BOOL(1));
     }
 
     /// 鼠标互动页的实时预览画布：按当前样式/主色/强度绘制一帧动画。
@@ -1391,31 +1393,34 @@ impl SettingsPanel {
             let ui = self.ui.lock().unwrap();
             (ui.tb_style, ui.tb_color_rgb, ui.tb_alpha)
         };
-        // 桌面底色（模拟壁纸）
-        gdip_fill_round_rect(g, x, y, w, h, 8.0, 0xFF0E141C);
-        gdip_fill_round_rect(g, x, y, w, h * 0.42, 8.0, 0xFF16202C);
+        let rgb = rgb & 0x00FF_FFFF;
+        let alpha = alpha.min(255);
+        // 桌面底色（柔和亮色模拟壁纸 + 光斑，便于分辨透明/磨砂/亚克力层次）
+        gdip_fill_round_rect(g, x, y, w, h, 8.0, 0xFF28_3B55);
+        gdip_fill_round_rect(g, x, y, w, h * 0.56, 8.0, 0xFF3E_5D82);
+        gdip_fill_circle(g, x + w * 0.14, y + h * 0.08, h * 0.85, 0x446E_B4FF);
+        gdip_fill_circle(g, x + w * 0.68, y + h * 0.04, h * 0.92, 0x389C_7BFF);
         // 任务栏
-        let bar_y = y + h - h * 0.42;
-        let bar_h = h * 0.42;
-        let (fill, a) = match style {
-            TaskbarStyle::Normal => (0xFF000000 | (rgb & 0x00FF_FFFF), 0xFF),
-            TaskbarStyle::Clear => (0xFF000000 | (rgb & 0x00FF_FFFF), (alpha << 24) | (rgb & 0x00FF_FFFF)),
-            TaskbarStyle::Blur => (0xFF000000 | (rgb & 0x00FF_FFFF), ((alpha as u32 * 3 / 4) << 24) | (rgb & 0x00FF_FFFF)),
-            TaskbarStyle::Acrylic => (0xFF000000 | (rgb & 0x00FF_FFFF), ((alpha as u32 * 2 / 3) << 24) | (rgb & 0x00FF_FFFF)),
-            TaskbarStyle::Opaque => (0xFF000000 | (rgb & 0x00FF_FFFF), 0xFF00_0000),
+        let bar_y = y + h - h * 0.44;
+        let bar_h = h * 0.44;
+        let bar_argb = match style {
+            TaskbarStyle::Normal => 0xE620_2630,
+            TaskbarStyle::Clear => (alpha << 24) | rgb,
+            TaskbarStyle::Blur => (((alpha * 3 / 4).max(48)) << 24) | rgb,
+            TaskbarStyle::Acrylic => (((alpha * 2 / 3).max(64)) << 24) | rgb,
+            TaskbarStyle::Opaque => 0xFF00_0000 | rgb,
         };
-        let _ = fill;
-        gdip_fill_round_rect(g, x, bar_y, w, bar_h, 6.0, a);
+        gdip_fill_round_rect(g, x, bar_y, w, bar_h, 6.0, bar_argb);
         // 顶部 1px 高光
-        gdip_fill_rect(g, x + 6.0, bar_y, w - 12.0, 1.0, 0x14FF_FFFF);
+        gdip_fill_rect(g, x + 6.0, bar_y, w - 12.0, 1.0, 0x26FF_FFFF);
         // 图标条
-        let icon = bar_h * 0.42;
+        let icon = bar_h * 0.44;
         let gap = icon * 0.62;
         let total = 6.0 * icon + 5.0 * gap;
         let mut ix = x + (w - total) * 0.5;
         let iy = bar_y + (bar_h - icon) * 0.5;
         for i in 0..6 {
-            let col = if i == 2 { 0xCC5E_9EFF } else { 0x99D8_E2EC };
+            let col = if i == 2 { 0xE65E_9EFF } else { 0xCCE2_ECF7 };
             gdip_fill_round_rect(g, ix, iy, icon, icon, 2.0, col);
             ix += icon + gap;
         }
@@ -1517,14 +1522,16 @@ impl SettingsPanel {
                     IDC_TB_ACRYLIC,
                     IDC_TB_OPAQUE,
                 ] {
-                    let _ = InvalidateRect(dlg(h, bid), None, BOOL(1));
+                    let _ = InvalidateRect(dlg(h, bid), None, BOOL(0));
                 }
+                self.invalidate_preview(2);
             }
             IDC_TB_COLOR_BTN => {
                 let cur = self.ui.lock().unwrap().tb_color_rgb;
                 if let Some(rgb) = self.pick_color_dialog(cur) {
                     self.ui.lock().unwrap().tb_color_rgb = rgb;
-                    let _ = InvalidateRect(dlg(h, IDC_TB_COLOR_BTN), None, BOOL(1));
+                    let _ = InvalidateRect(dlg(h, IDC_TB_COLOR_BTN), None, BOOL(0));
+                    self.invalidate_preview(2);
                 }
             }
             IDC_TB_MAX_OPAQUE => {
@@ -1928,12 +1935,31 @@ impl SettingsPanel {
         log_info("设置面板配置已应用");
     }
 
-    /// 绘制整体布局：左侧柔灰导航栏 + 品牌图标、右侧柔和阴影白卡片、卡片内分割线与圆角输入框边框。
+    /// 绘制整体布局：使用内存双缓冲先绘完整个客户区再一次性 BitBlt，彻底消除重绘闪烁。
     unsafe fn on_paint(&self) {
         let h = self.hwnd();
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(h, &mut ps);
-        self.paint_into(hdc);
+        let mut rc = RECT::default();
+        let _ = GetClientRect(h, &mut rc);
+        let w = (rc.right - rc.left).max(1);
+        let hgt = (rc.bottom - rc.top).max(1);
+        let mem_dc = CreateCompatibleDC(hdc);
+        if !mem_dc.0.is_null() {
+            let mem_bmp = CreateCompatibleBitmap(hdc, w, hgt);
+            if !mem_bmp.0.is_null() {
+                let old_bmp = SelectObject(mem_dc, HGDIOBJ(mem_bmp.0));
+                self.paint_into(mem_dc);
+                let _ = BitBlt(hdc, 0, 0, w, hgt, mem_dc, 0, 0, SRCCOPY);
+                SelectObject(mem_dc, old_bmp);
+                let _ = DeleteObject(mem_bmp);
+            } else {
+                self.paint_into(hdc);
+            }
+            let _ = DeleteDC(mem_dc);
+        } else {
+            self.paint_into(hdc);
+        }
         let _ = EndPaint(h, &ps);
     }
 
@@ -2004,32 +2030,22 @@ impl SettingsPanel {
             && !g.is_null()
         {
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let _ = GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
 
             // 自绘标题栏（两栏色块一直延伸到窗口顶部），之后所有原有内容整体下移
             let title_h = sc(TITLE_H) as f32;
             self.paint_title_bar(g, title_h);
-            // 整窗外描边：严格落在圆角区域内部 1px，避免贴边描边被 1 位蒙版裁成“毛刺”
-            let ww = sc(WIN_W) as f32;
-            let hh = sc(WIN_H + TITLE_H) as f32;
-            let rr = (sc(WIN_RADIUS) as f32 - 1.0).max(2.0);
-            gdip_stroke_round_rect(g, 1.0, 1.0, ww - 2.0, hh - 2.0, rr, 1.0, pal().argb_card_border);
-            // 内侧再压一圈极淡的过渡环，让圆角台阶在视觉上更平顺
-            let soft = (pal().argb_card_border & 0x00FF_FFFF) | 0x3000_0000;
-            gdip_stroke_round_rect(
-                g,
-                2.0,
-                2.0,
-                ww - 4.0,
-                hh - 4.0,
-                (rr - 1.0).max(2.0),
-                1.0,
-                soft,
-            );
-            // 顶部 1px 微高光（玻璃质感）
-            gdip_fill_rect(g, rr, 1.0, ww - rr * 2.0, 1.0, 0x1AFF_FFFF);
             let _ = GdipTranslateWorldTransform(g, 0.0, title_h, MatrixOrderAppend);
 
-            // 左侧导航栏底色 + 分隔线
+            // 右侧画布底色 + 左侧导航栏底色 + 分隔线（双缓冲下必须显式铺底）
+            gdip_fill_rect(
+                g,
+                sc(SIDEBAR_W) as f32,
+                0.0,
+                sc(WIN_W - SIDEBAR_W) as f32,
+                sc(WIN_H) as f32,
+                cr_to_argb(pal().cr_canvas),
+            );
             gdip_fill_rect(g, 0.0, 0.0, sc(SIDEBAR_W) as f32, sc(WIN_H) as f32, pal().argb_sidebar);
             gdip_fill_rect(
                 g,
@@ -2164,13 +2180,14 @@ impl SettingsPanel {
                 let ph = sc(30);
                 let pw = tw + sc(46);
                 let px = sc(SIDEBAR_W) + (sc(WIN_W - SIDEBAR_W) - pw) / 2;
-                let py = sc(WIN_H) - ph - sc(14);
+                let py = sc(TITLE_H + WIN_H) - ph - sc(12);
                 let mut g3: *mut GpGraphics = std::ptr::null_mut();
                 if GdipCreateFromHDC(hdc, &mut g3)
                     == windows::Win32::Graphics::GdiPlus::Status(0)
                     && !g3.is_null()
                 {
                     let _ = GdipSetSmoothingMode(g3, SmoothingModeAntiAlias);
+                    let _ = GdipSetPixelOffsetMode(g3, PixelOffsetModeHighQuality);
                     let bg = if THEME_LIGHT.load(Ordering::Relaxed) == 1 {
                         0xFF1F_2A3A
                     } else {
@@ -2332,6 +2349,7 @@ impl SettingsPanel {
             && !g.is_null();
         if has_g {
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let _ = GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
         }
 
         let x = rc.left as f32 + 0.5;
@@ -3010,8 +3028,9 @@ unsafe fn dark_control_theme(h: HWND, theme: &str) {
     let _ = SetWindowTheme(h, PCWSTR(name.as_ptr()), PCWSTR::null());
 }
 
-/// 应用窗口圆角：Win11 用 DWM 原生圆角（带抗锯齿），Win10 用圆角窗口区域兜底。
-unsafe fn apply_window_corners(hwnd: HWND, radius: i32) {
+/// 应用窗口圆角：Win11 交由 DWM 原生硬件抗锯齿圆角渲染；
+/// Win10 不再使用 1-bit SetWindowRgn 硬裁切，避免四角出现阶梯毛刺。
+unsafe fn apply_window_corners(hwnd: HWND, _radius: i32) {
     if crate::win::windows_build() >= 22000 {
         let pref = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
@@ -3020,27 +3039,12 @@ unsafe fn apply_window_corners(hwnd: HWND, radius: i32) {
             &pref as *const DWM_WINDOW_CORNER_PREFERENCE as *const c_void,
             std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
-        return;
     }
-    round_window_region(hwnd, radius);
 }
 
-/// Win10 没有 DWM 圆角属性，用圆角窗口区域把矩形外框裁出弧度。
-/// 区域交给系统后由窗口持有，不要自行 DeleteObject。
+/// 兼容下拉框等子模块调用：统一走 DWM 原生抗锯齿圆角，不再用 1-bit SetWindowRgn 裁切。
 unsafe fn round_window_region(hwnd: HWND, radius: i32) {
-    let mut r = RECT::default();
-    if GetWindowRect(hwnd, &mut r).is_err() {
-        return;
-    }
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let d = (radius.max(4) * 2).min(w).min(h);
-    let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
-    if !region.is_invalid() {
-        let _ = SetWindowRgn(hwnd, region, true);
-    }
+    apply_window_corners(hwnd, radius);
 }
 
 unsafe fn make_font(height: i32, weight: i32) -> HFONT {
@@ -3329,7 +3333,7 @@ unsafe extern "system" fn panel_wnd_proc(
                     return LRESULT(HTCAPTION as isize);
                 }
             }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            LRESULT(HTCLIENT as isize)
         }
         WM_LBUTTONDOWN => {
             if let Some(p) = panel_of(hwnd) {
@@ -3393,6 +3397,7 @@ unsafe extern "system" fn panel_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             if let Some(p) = panel_of(hwnd) {
                 p.on_paint();
