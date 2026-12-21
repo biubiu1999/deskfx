@@ -441,6 +441,8 @@ pub struct GeneralConfig {
     pub start_minimized: bool,
     /// 全屏/最大化应用时自动暂停视频解码以省电
     pub pause_when_fullscreen: bool,
+    /// 点击关闭按钮时收进系统托盘（false 则直接退出）
+    pub close_to_tray: bool,
     /// 主题色（ARGB），用于界面与部件描边
     pub theme: u32,
     /// 界面外观主题
@@ -453,6 +455,7 @@ impl Default for GeneralConfig {
             autostart: false,
             start_minimized: false,
             pause_when_fullscreen: true,
+            close_to_tray: true,
             theme: 0xFF5B9BFF,
             ui_theme: UiTheme::Dark,
         }

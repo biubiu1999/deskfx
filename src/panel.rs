@@ -15,12 +15,13 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, SelectObject,
     SetWindowRgn,
-    SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, DT_CALCRECT,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE,
     DT_VCENTER, HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
@@ -44,17 +45,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, TrackMouseEvent,
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DrawIconEx, GetCursorPos, GetDlgItem, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     PostMessageW, RegisterClassW, SendMessageW, SetClassLongPtrW, SetDlgItemTextW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL,
-    CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CS_HREDRAW, CS_VREDRAW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, BS_OWNERDRAW, CS_HREDRAW, CS_VREDRAW,
     DI_NORMAL, ES_AUTOHSCROLL, GCLP_HBRBACKGROUND, GWL_USERDATA, HMENU, HTCLIENT, HTCAPTION,
-    LB_ADDSTRING, LB_GETCURSEL,
-    LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LBS_NOTIFY, SWP_NOZORDER, SW_HIDE,
-    SW_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT,
+    SWP_NOZORDER, SW_HIDE,
+    SW_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_LBUTTONDOWN,
     WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PRINTCLIENT,
-    WM_SETFONT, WNDCLASSW, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_POPUP,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_POPUP,
+    WS_TABSTOP, WS_VISIBLE, KillTimer, SetTimer,
 };
 
 use crate::config::{
@@ -66,14 +64,28 @@ use crate::taskbar::TaskbarManager;
 use crate::wallpaper::WallpaperLayer;
 use crate::win::{enumerate_monitors, load_app_icon, wide, MonitorInfo};
 
+mod combo;
+mod wlist;
+
+/// 自绘下拉框选中项变化时，通过 WM_COMMAND 通知面板（LOWORD=控件 ID）
+const CMD_COMBO_CHANGED: u16 = 1;
+
+/// 去抖落地定时器
+const TIMER_APPLY: usize = 0xA1;
+/// Toast 淡出定时器
+const TIMER_TOAST: usize = 0xA2;
+
 const PANEL_CLASS: &str = "DeskFXSettingsPanelModern";
 
 // 窗口逻辑尺寸（96 DPI 基准）
 const WIN_W: i32 = 840;
-const WIN_H: i32 = 600;
+/// 内容高度（去掉底部操作栏后收紧）
+const WIN_H: i32 = 512;
 const SIDEBAR_W: i32 = 192;
 /// 自绘标题栏高度（客户区覆盖整个窗口，标题栏由面板自己画）
 const TITLE_H: i32 = 44;
+/// 窗口圆角半径（逻辑像素）
+const WIN_RADIUS: i32 = 14;
 
 // 导航页签 ID（顺序对应 5 个侧边栏页签）
 const IDC_NAV_WALLPAPER: i32 = 1001;
@@ -134,9 +146,10 @@ const IDC_W_APPLY_ALL: i32 = 314;
 // Tab 4: 常规设置
 const IDC_AUTOSTART: i32 = 401;
 const IDC_START_MIN: i32 = 402;
+/// 点击关闭按钮时收进系统托盘
+const IDC_CLOSE_TRAY: i32 = 405;
 
-// 底部栏
-const IDC_STATUS: i32 = 499;
+// 已废弃的底部栏控件 ID（保留常量避免与历史配置/布局冲突）
 const IDC_APPLY: i32 = 403;
 const IDC_CLOSE: i32 = 404;
 
@@ -355,6 +368,7 @@ struct UiState {
     w_bg_rgb: u32,
     autostart: bool,
     start_min: bool,
+    close_to_tray: bool,
     ui_theme: UiTheme,
 }
 
@@ -378,6 +392,7 @@ impl Default for UiState {
             w_bg_rgb: 0,
             autostart: false,
             start_min: false,
+            close_to_tray: true,
             ui_theme: UiTheme::Dark,
         }
     }
@@ -398,6 +413,8 @@ pub struct SettingsPanel {
     ui: Mutex<UiState>,
     controls: Mutex<TabControls>,
     custom_colors: Mutex<[COLORREF; 16]>,
+    /// 浮动提示（文案, 到期时刻）；替代原来底部常驻状态栏
+    toast: Mutex<Option<(String, std::time::Instant)>>,
     canvas_brush: AtomicUsize,
     card_brush: AtomicUsize,
     input_brush: AtomicUsize,
@@ -519,8 +536,9 @@ impl SettingsPanel {
                 SWP_NOZORDER,
             );
 
-            // 客户区就是整窗，圆角半径可以直接等于想要的视觉圆角
-            round_window_region(hwnd, sc(12));
+            // Win11 交给 DWM 原生圆角（有抗锯齿）；Win10 退回圆角窗口区域（1 位蒙版，边缘必然有台阶，
+            // 由自绘的 1px 描边 + 内侧柔和过渡环在视觉上压平）
+            apply_window_corners(hwnd, sc(WIN_RADIUS));
 
             let font = make_font(-sc(14), 400);
             let font_bold = make_font(-sc(14), 600);
@@ -546,6 +564,7 @@ impl SettingsPanel {
                     muted_labels: Vec::new(),
                 }),
                 custom_colors: Mutex::new([COLORREF(0x00FF_FFFF); 16]),
+                toast: Mutex::new(None),
                 canvas_brush: AtomicUsize::new(canvas_brush.0 as usize),
                 card_brush: AtomicUsize::new(card_brush.0 as usize),
                 input_brush: AtomicUsize::new(input_brush.0 as usize),
@@ -691,7 +710,7 @@ impl SettingsPanel {
         ] {
             dark_control_theme(dlg(parent, id), combo_theme);
         }
-        for id in [IDC_PATH, IDC_W_OPACITY, IDC_W_TODO, IDC_WIDGET_LIST] {
+        for id in [IDC_PATH, IDC_W_OPACITY, IDC_W_TODO] {
             dark_control_theme(dlg(parent, id), edit_theme);
         }
     }
@@ -712,9 +731,6 @@ impl SettingsPanel {
             };
             for c in list {
                 let _ = InvalidateRect(c, None, BOOL(1));
-            }
-            for id in [IDC_STATUS, IDC_APPLY, IDC_CLOSE] {
-                let _ = InvalidateRect(dlg(h, id), None, BOOL(1));
             }
             let _ = InvalidateRect(h, None, BOOL(1));
         }
@@ -758,9 +774,62 @@ impl SettingsPanel {
         }
     }
 
+    /// 右下角浮动提示：替代原来底部常驻状态栏，1.8s 后自动淡出。
     fn set_status(&self, msg: &str) {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(1800);
+        *self.toast.lock().unwrap() = Some((msg.to_string(), until));
         unsafe {
-            set_text(self.hwnd(), IDC_STATUS, msg);
+            let h = self.hwnd();
+            if !h.0.is_null() {
+                let _ = SetTimer(h, TIMER_TOAST, 90, None);
+                self.invalidate_toast();
+            }
+        }
+    }
+
+    /// 立即把当前界面状态写回配置并生效（改动去抖后才真正执行）。
+    fn touch(&self) {
+        unsafe {
+            let h = self.hwnd();
+            if !h.0.is_null() {
+                let _ = SetTimer(h, TIMER_APPLY, 380, None);
+            }
+        }
+    }
+
+    unsafe fn invalidate_toast(&self) {
+        let h = self.hwnd();
+        if h.0.is_null() {
+            return;
+        }
+        let sc = |v: i32| self.sc(v);
+        let rc = RECT {
+            left: sc(SIDEBAR_W + 18),
+            top: sc(WIN_H - 62),
+            right: sc(WIN_W - 18),
+            bottom: sc(WIN_H - 10),
+        };
+        let _ = InvalidateRect(h, Some(&rc as *const RECT), false);
+    }
+
+    /// 定时器回调：Toast 过期清理 + 去抖落地。
+    unsafe fn on_timer(&self, id: usize) {
+        let h = self.hwnd();
+        if id == TIMER_TOAST {
+            let expired = self
+                .toast
+                .lock()
+                .map(|t| t.as_ref().map(|(_, u)| std::time::Instant::now() >= *u).unwrap_or(true))
+                .unwrap_or(true);
+            self.invalidate_toast();
+            if expired {
+                *self.toast.lock().unwrap() = None;
+                let _ = KillTimer(h, TIMER_TOAST);
+                self.invalidate_toast();
+            }
+        } else if id == TIMER_APPLY {
+            let _ = KillTimer(h, TIMER_APPLY);
+            self.apply_from_ui();
         }
     }
 
@@ -787,6 +856,7 @@ impl SettingsPanel {
             ui.tb_max_opaque = cfg.taskbar.opaque_when_maximized;
             ui.autostart = cfg.general.autostart;
             ui.start_min = cfg.general.start_minimized;
+            ui.close_to_tray = cfg.general.close_to_tray;
             ui.ui_theme = cfg.general.ui_theme;
         }
 
@@ -795,26 +865,18 @@ impl SettingsPanel {
             self.apply_theme(matches!(theme, UiTheme::Light));
         }
 
-        let h = self.hwnd();
+        let _h = self.hwnd();
         unsafe {
-            let mon_cb = dlg(h, IDC_MONITOR_SEL);
-            SendMessageW(mon_cb, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
-            let default_label = wide("全部显示器（默认规则）");
-            SendMessageW(
-                mon_cb,
-                CB_ADDSTRING,
-                WPARAM(0),
-                LPARAM(default_label.as_ptr() as isize),
-            );
+            let mut mon_items = vec!["全部显示器（默认规则）".to_string()];
             for m in &monitors {
                 let mut label = m.display_label();
                 if cfg.wallpaper.monitors.contains_key(&m.device) {
                     label.push_str("  [已自定义]");
                 }
-                let w = wide(&label);
-                SendMessageW(mon_cb, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+                mon_items.push(label);
             }
-            SendMessageW(mon_cb, CB_SETCURSEL, WPARAM(0), LPARAM(0));
+            combo::set_items(IDC_MONITOR_SEL, mon_items);
+            combo::set_index(IDC_MONITOR_SEL, 0);
 
             self.load_monitor_fields(0);
 
@@ -826,7 +888,7 @@ impl SettingsPanel {
             } else {
                 2
             };
-            SendMessageW(dlg(h, IDC_FX_INTENSITY), CB_SETCURSEL, WPARAM(int_idx), LPARAM(0));
+            combo::set_index(IDC_FX_INTENSITY, int_idx);
 
             // 任务栏透明度
             let alpha_pct = ((cfg.taskbar.color >> 24) * 100 / 255).min(100);
@@ -837,7 +899,7 @@ impl SettingsPanel {
                 79..=92 => 3,
                 _ => 4,
             };
-            SendMessageW(dlg(h, IDC_TB_ALPHA), CB_SETCURSEL, WPARAM(alpha_idx), LPARAM(0));
+            combo::set_index(IDC_TB_ALPHA, alpha_idx);
 
             self.refresh_widget_list(&cfg);
             self.invalidate_all_ownerdraw();
@@ -916,7 +978,7 @@ impl SettingsPanel {
             })
             .map(|(i, _)| i)
             .unwrap_or(3);
-        SendMessageW(dlg(h, IDC_SPEED), CB_SETCURSEL, WPARAM(speed_idx), LPARAM(0));
+        combo::set_index(IDC_SPEED, speed_idx as i32);
 
         let fps_idx = match src.fps {
             15 => 0,
@@ -925,7 +987,7 @@ impl SettingsPanel {
             60 => 3,
             _ => 2,
         };
-        SendMessageW(dlg(h, IDC_FPS), CB_SETCURSEL, WPARAM(fps_idx), LPARAM(0));
+        combo::set_index(IDC_FPS, fps_idx);
 
         let _ = EnableWindow(
             dlg(h, IDC_MONITOR_RESET),
@@ -949,9 +1011,9 @@ impl SettingsPanel {
     unsafe fn stash_current_monitor_fields(&self, mon_idx: i32) {
         let h = self.hwnd();
         let path = read_text(dlg(h, IDC_PATH));
-        let speed_idx = SendMessageW(dlg(h, IDC_SPEED), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
+        let speed_idx = combo::index_of(IDC_SPEED).max(0) as usize;
         let speed = SPEED_VALUES.get(speed_idx).copied().unwrap_or(1.0);
-        let fps = match SendMessageW(dlg(h, IDC_FPS), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 {
+        let fps = match combo::index_of(IDC_FPS) {
             0 => 15,
             1 => 24,
             2 => 30,
@@ -999,27 +1061,20 @@ impl SettingsPanel {
 
     unsafe fn refresh_monitor_combo_labels(&self) {
         let h = self.hwnd();
-        let mon_cb = dlg(h, IDC_MONITOR_SEL);
         let sel = self.selected_mon_idx.load(Ordering::Relaxed);
         let monitors = self.monitors.lock().unwrap().clone();
         let draft = self.draft_wallpaper.lock().unwrap().clone();
-        SendMessageW(mon_cb, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
-        let default_label = wide("全部显示器（默认规则）");
-        SendMessageW(
-            mon_cb,
-            CB_ADDSTRING,
-            WPARAM(0),
-            LPARAM(default_label.as_ptr() as isize),
-        );
+        let mut items = vec!["全部显示器（默认规则）".to_string()];
         for m in &monitors {
             let mut label = m.display_label();
             if draft.monitors.contains_key(&m.device) {
                 label.push_str("  [已自定义]");
             }
-            let w = wide(&label);
-            SendMessageW(mon_cb, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+            items.push(label);
         }
-        SendMessageW(mon_cb, CB_SETCURSEL, WPARAM(sel.max(0) as usize), LPARAM(0));
+        combo::set_items(IDC_MONITOR_SEL, items);
+        combo::set_index(IDC_MONITOR_SEL, sel.max(0));
+        let _ = InvalidateRect(dlg(h, IDC_MONITOR_SEL), None, BOOL(1));
     }
 
     unsafe fn pick_color_dialog(&self, current_rgb: u32) -> Option<u32> {
@@ -1050,9 +1105,9 @@ impl SettingsPanel {
     unsafe fn refresh_widget_list(&self, cfg: &Config) {
         let h = self.hwnd();
         let lb = dlg(h, IDC_WIDGET_LIST);
-        let prev_sel = SendMessageW(lb, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
-        SendMessageW(lb, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
-        for (i, w) in cfg.widgets.iter().enumerate() {
+        let prev_sel = wlist::get_sel(lb);
+        let mut items = Vec::with_capacity(cfg.widgets.len());
+        for w in cfg.widgets.iter() {
             let extra = match w.kind {
                 WidgetKind::Note => format!("「{}」", w.title),
                 WidgetKind::Folder => format!("「{}」{} 项", w.title, w.items.len()),
@@ -1070,22 +1125,20 @@ impl SettingsPanel {
                 WidgetKind::Todo => format!("{} 项", w.items.len()),
                 _ => format!("{}×{}", w.w, w.h),
             };
-            let text = format!("#{}  {}  ·  {}", i + 1, w.kind.label(), extra);
-            let text = if w.hidden {
-                format!("{text}   [已隐藏]")
-            } else {
-                text
-            };
-            let ws = wide(&text);
-            SendMessageW(lb, LB_ADDSTRING, WPARAM(0), LPARAM(ws.as_ptr() as isize));
+            items.push(wlist::Item {
+                title: w.kind.label().to_string(),
+                sub: extra,
+                hidden: w.hidden,
+            });
         }
+        wlist::set_items(lb, items);
         if !cfg.widgets.is_empty() {
             let sel = if prev_sel >= 0 && (prev_sel as usize) < cfg.widgets.len() {
                 prev_sel as usize
             } else {
                 0
             };
-            SendMessageW(lb, LB_SETCURSEL, WPARAM(sel), LPARAM(0));
+            wlist::set_sel(lb, sel as i32);
             self.load_widget_editor(&cfg.widgets[sel]);
         } else {
             set_text(h, IDC_W_OPACITY, "75");
@@ -1100,7 +1153,7 @@ impl SettingsPanel {
         if h.0.is_null() {
             return;
         }
-        let idx = SendMessageW(dlg(h, IDC_WIDGET_LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+        let idx = wlist::get_sel(dlg(h, IDC_WIDGET_LIST));
         let hidden = if idx >= 0 {
             self.shared
                 .lock()
@@ -1152,6 +1205,10 @@ impl SettingsPanel {
     unsafe fn on_command(&self, id: i32, notify: u16) {
         let h = self.hwnd();
         match id {
+            // 自绘下拉框：点击展开浮层
+            id if combo::is_combo(id) && notify != CMD_COMBO_CHANGED => {
+                combo::open(h, id, self.font);
+            }
             IDC_NAV_WALLPAPER..=IDC_NAV_GENERAL => {
                 self.switch_tab(id - IDC_NAV_WALLPAPER);
             }
@@ -1335,11 +1392,15 @@ impl SettingsPanel {
                 drop(ui);
                 let _ = InvalidateRect(dlg(h, IDC_START_MIN), None, BOOL(1));
             }
-            IDC_MONITOR_SEL if notify == CBN_SELCHANGE as u16 => {
+            IDC_CLOSE_TRAY => {
+                let mut ui = self.ui.lock().unwrap();
+                ui.close_to_tray = !ui.close_to_tray;
+                drop(ui);
+                let _ = InvalidateRect(dlg(h, IDC_CLOSE_TRAY), None, BOOL(1));
+            }
+            IDC_MONITOR_SEL if notify == CMD_COMBO_CHANGED => {
                 let old_idx = self.selected_mon_idx.load(Ordering::Relaxed);
-                let new_idx =
-                    SendMessageW(dlg(h, IDC_MONITOR_SEL), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0
-                        as i32;
+                let new_idx = combo::index_of(IDC_MONITOR_SEL);
                 if new_idx >= 0 && new_idx != old_idx {
                     self.stash_current_monitor_fields(old_idx);
                     self.selected_mon_idx.store(new_idx, Ordering::Relaxed);
@@ -1380,9 +1441,7 @@ impl SettingsPanel {
                 }
             }
             IDC_ADD_WIDGET => {
-                let kind_idx =
-                    SendMessageW(dlg(h, IDC_WIDGET_KIND), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0
-                        as usize;
+                let kind_idx = combo::index_of(IDC_WIDGET_KIND).max(0) as usize;
                 let kind = WidgetKind::ALL.get(kind_idx).copied().unwrap_or(WidgetKind::Note);
                 let mut cfg = self.shared.lock().unwrap();
                 let n = cfg.widgets.len() as i32;
@@ -1397,7 +1456,7 @@ impl SettingsPanel {
             }
             IDC_REMOVE_WIDGET => {
                 let idx =
-                    SendMessageW(dlg(h, IDC_WIDGET_LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                    wlist::get_sel(dlg(h, IDC_WIDGET_LIST));
                 if idx >= 0 {
                     let mut cfg = self.shared.lock().unwrap();
                     let mut vault_items = Vec::new();
@@ -1435,9 +1494,9 @@ impl SettingsPanel {
                     self.set_status("已移除所选桌面小部件");
                 }
             }
-            IDC_WIDGET_LIST if notify == LBN_SELCHANGE as u16 => {
+            IDC_WIDGET_LIST if notify == wlist::CMD_CHANGED => {
                 let idx =
-                    SendMessageW(dlg(h, IDC_WIDGET_LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                    wlist::get_sel(dlg(h, IDC_WIDGET_LIST));
                 if idx >= 0 {
                     if let Ok(cfg) = self.shared.lock() {
                         if let Some(w) = cfg.widgets.get(idx as usize) {
@@ -1449,7 +1508,7 @@ impl SettingsPanel {
             }
             IDC_W_UPDATE => {
                 let idx =
-                    SendMessageW(dlg(h, IDC_WIDGET_LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                    wlist::get_sel(dlg(h, IDC_WIDGET_LIST));
                 if idx >= 0 {
                     let mut cfg = self.shared.lock().unwrap();
                     let (accent_rgb, header_argb, border_argb, bg_argb) = {
@@ -1506,7 +1565,7 @@ impl SettingsPanel {
             IDC_W_APPLY_KIND | IDC_W_APPLY_ALL => {
                 let apply_all = id == IDC_W_APPLY_ALL;
                 let idx =
-                    SendMessageW(dlg(h, IDC_WIDGET_LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                    wlist::get_sel(dlg(h, IDC_WIDGET_LIST));
                 let mut cfg = self.shared.lock().unwrap();
                 let target_kind = if apply_all {
                     None
@@ -1554,7 +1613,7 @@ impl SettingsPanel {
             }
             IDC_W_TOGGLE_HIDE => {
                 let idx =
-                    SendMessageW(dlg(h, IDC_WIDGET_LIST), LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                    wlist::get_sel(dlg(h, IDC_WIDGET_LIST));
                 if idx >= 0 {
                     let (snapshot, now_hidden, label) = {
                         let mut cfg = self.shared.lock().unwrap();
@@ -1582,20 +1641,21 @@ impl SettingsPanel {
             IDC_CLOSE => self.hide(),
             _ => {}
         }
+        // 任何交互都按“即时生效”处理：去抖 380ms 后自动落地，不再需要「应用更改」
+        self.touch();
     }
 
     unsafe fn apply_from_ui(&self) {
-        let h = self.hwnd();
         let cur_mon_idx = self.selected_mon_idx.load(Ordering::Relaxed);
         self.stash_current_monitor_fields(cur_mon_idx);
         self.refresh_monitor_combo_labels();
 
-        let fx_intensity = match SendMessageW(dlg(h, IDC_FX_INTENSITY), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 {
+        let fx_intensity = match combo::index_of(IDC_FX_INTENSITY) {
             0 => 0.45,
             2 => 1.25,
             _ => 0.85,
         };
-        let tb_alpha: u32 = match SendMessageW(dlg(h, IDC_TB_ALPHA), CB_GETCURSEL, WPARAM(0), LPARAM(0)).0 {
+        let tb_alpha: u32 = match combo::index_of(IDC_TB_ALPHA) {
             0 => 0x33,
             1 => 0x66,
             2 => 0x99,
@@ -1603,7 +1663,7 @@ impl SettingsPanel {
             _ => 0xFF,
         };
 
-        let (pause_fs, fx_enabled, fx_kind, fx_color, tb_style, tb_rgb, tb_max_opaque, autostart, start_min) = {
+        let (pause_fs, fx_enabled, fx_kind, fx_color, tb_style, tb_rgb, tb_max_opaque, autostart, start_min, close_to_tray) = {
             let ui = self.ui.lock().unwrap();
             (
                 ui.pause_fs,
@@ -1615,6 +1675,7 @@ impl SettingsPanel {
                 ui.tb_max_opaque,
                 ui.autostart,
                 ui.start_min,
+                ui.close_to_tray,
             )
         };
 
@@ -1629,6 +1690,7 @@ impl SettingsPanel {
             cfg.wallpaper = new_wall;
             cfg.general.pause_when_fullscreen = pause_fs;
             cfg.general.autostart = autostart;
+            cfg.general.close_to_tray = close_to_tray;
             cfg.general.start_minimized = start_min;
             cfg.taskbar.style = tb_style;
             cfg.taskbar.color = (tb_alpha << 24) | (tb_rgb & 0x00FF_FFFF);
@@ -1649,7 +1711,6 @@ impl SettingsPanel {
         crate::app::sync_web_wallpaper();
         self.taskbar.apply(tb_cfg);
         log_info("设置面板配置已应用");
-        self.set_status("✓ 所有更改已保存并生效");
     }
 
     /// 绘制整体布局：左侧柔灰导航栏 + 品牌图标、右侧柔和阴影白卡片、卡片内分割线与圆角输入框边框。
@@ -1732,17 +1793,25 @@ impl SettingsPanel {
             // 自绘标题栏（两栏色块一直延伸到窗口顶部），之后所有原有内容整体下移
             let title_h = sc(TITLE_H) as f32;
             self.paint_title_bar(g, title_h);
-            // 整窗 1px 描边：窗口区域圆角没有抗锯齿，这圈描边把小卡片边缘“勾”干净
+            // 整窗外描边：严格落在圆角区域内部 1px，避免贴边描边被 1 位蒙版裁成“毛刺”
+            let ww = sc(WIN_W) as f32;
+            let hh = sc(WIN_H + TITLE_H) as f32;
+            let rr = (sc(WIN_RADIUS) as f32 - 1.0).max(2.0);
+            gdip_stroke_round_rect(g, 1.0, 1.0, ww - 2.0, hh - 2.0, rr, 1.0, pal().argb_card_border);
+            // 内侧再压一圈极淡的过渡环，让圆角台阶在视觉上更平顺
+            let soft = (pal().argb_card_border & 0x00FF_FFFF) | 0x3000_0000;
             gdip_stroke_round_rect(
                 g,
-                0.5,
-                0.5,
-                sc(WIN_W) as f32 - 1.0,
-                sc(WIN_H + TITLE_H) as f32 - 1.0,
-                sc(12) as f32,
+                2.0,
+                2.0,
+                ww - 4.0,
+                hh - 4.0,
+                (rr - 1.0).max(2.0),
                 1.0,
-                pal().argb_card_border,
+                soft,
             );
+            // 顶部 1px 微高光（玻璃质感）
+            gdip_fill_rect(g, rr, 1.0, ww - rr * 2.0, 1.0, 0x1AFF_FFFF);
             let _ = GdipTranslateWorldTransform(g, 0.0, title_h, MatrixOrderAppend);
 
             // 左侧导航栏底色 + 分隔线
@@ -1755,16 +1824,6 @@ impl SettingsPanel {
                 sc(WIN_H) as f32,
                 pal().argb_divider,
             );
-            // 底部操作栏上分隔线
-            gdip_fill_rect(
-                g,
-                sc(SIDEBAR_W + 1) as f32,
-                sc(496) as f32,
-                sc(WIN_W - SIDEBAR_W) as f32,
-                1.0,
-                pal().argb_divider,
-            );
-
             // 顶部品牌区与内容区之间的细分割线
             gdip_fill_rect(
                 g,
@@ -1852,12 +1911,82 @@ impl SettingsPanel {
                     );
                 }
                 _ => {
-                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(238) as f32, r);
+                    gdip_elevated_card(g, cx, sc(84) as f32, cw, sc(292) as f32, r);
                     gdip_fill_rect(g, cx + sc(18) as f32, sc(156) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
                     gdip_fill_rect(g, cx + sc(18) as f32, sc(228) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
+                    gdip_fill_rect(g, cx + sc(18) as f32, sc(300) as f32, cw - sc(36) as f32, 1.0, pal().argb_row_sep);
                 }
             }
             let _ = GdipDeleteGraphics(g);
+        }
+
+        // 浮动提示（Toast）：贴在内容区底部居中，替代原来的常驻状态栏
+        SetBkMode(hdc, TRANSPARENT);
+        if let Some((msg, until)) = self.toast.lock().unwrap().clone() {
+            if std::time::Instant::now() < until {
+                let mut tr = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                let mut wt: Vec<u16> = msg.encode_utf16().collect();
+                let old = SelectObject(hdc, HGDIOBJ(self.small_font.0));
+                let _ = DrawTextW(hdc, &mut wt, &mut tr, DT_CALCRECT | DT_SINGLELINE);
+                SelectObject(hdc, old);
+                let tw = (tr.right - tr.left).max(sc(60));
+                let ph = sc(30);
+                let pw = tw + sc(46);
+                let px = sc(SIDEBAR_W) + (sc(WIN_W - SIDEBAR_W) - pw) / 2;
+                let py = sc(WIN_H) - ph - sc(14);
+                let mut g3: *mut GpGraphics = std::ptr::null_mut();
+                if GdipCreateFromHDC(hdc, &mut g3)
+                    == windows::Win32::Graphics::GdiPlus::Status(0)
+                    && !g3.is_null()
+                {
+                    let _ = GdipSetSmoothingMode(g3, SmoothingModeAntiAlias);
+                    let bg = if THEME_LIGHT.load(Ordering::Relaxed) == 1 {
+                        0xFF1F_2A3A
+                    } else {
+                        0xFF20_2A38
+                    };
+                    gdip_fill_round_rect(
+                        g3,
+                        px as f32,
+                        py as f32,
+                        pw as f32,
+                        ph as f32,
+                        ph as f32 * 0.5,
+                        bg,
+                    );
+                    // 左侧对勾
+                    let cxk = px as f32 + sc(15) as f32;
+                    let cyk = py as f32 + ph as f32 * 0.5;
+                    let mut pen: *mut GpPen = std::ptr::null_mut();
+                    if GdipCreatePen1(0xFF7A_C4FF, 1.6, UnitPixel, &mut pen)
+                        == windows::Win32::Graphics::GdiPlus::Status(0)
+                        && !pen.is_null()
+                    {
+                        let _ = GdipDrawLine(g3, pen, cxk - 4.0, cyk, cxk - 1.0, cyk + 3.0);
+                        let _ = GdipDrawLine(g3, pen, cxk - 1.0, cyk + 3.0, cxk + 4.0, cyk - 4.0);
+                        let _ = GdipDeletePen(pen);
+                    }
+                    let _ = GdipDeleteGraphics(g3);
+                }
+                draw_gdi_text(
+                    hdc,
+                    &msg,
+                    self.small_font,
+                    0x00FF_FFFF,
+                    RECT {
+                        left: px + sc(26),
+                        top: py,
+                        right: px + pw - sc(8),
+                        bottom: py + ph,
+                    },
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
         }
 
         // GDI（图标/文字）不吃 GDI+ 世界变换，这里统一加一个标题栏高度的偏移
@@ -1913,9 +2042,9 @@ impl SettingsPanel {
             pal().cr_muted,
             RECT {
                 left: sc(20),
-                top: sc(552) + ty,
+                top: sc(WIN_H - 32) + ty,
                 right: sc(SIDEBAR_W - 10),
-                bottom: sc(572) + ty,
+                bottom: sc(WIN_H - 12) + ty,
             },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
@@ -1984,6 +2113,16 @@ impl SettingsPanel {
         let w = (rc.right - rc.left) as f32 - 1.0;
         let h = (rc.bottom - rc.top) as f32 - 1.0;
         SetBkMode(hdc, TRANSPARENT);
+
+        // 0. 自绘下拉框（收起态）
+        if combo::is_combo(id) {
+            if has_g {
+                let scale = sc(100) as f32 / 100.0;
+                combo::draw(g, hdc, &rc, id, pressed, self.font, scale);
+                let _ = GdipDeleteGraphics(g);
+            }
+            return;
+        }
 
         // 1. 侧边栏导航项
         if is_nav {
@@ -2156,6 +2295,7 @@ impl SettingsPanel {
             IDC_TB_MAX_OPAQUE => Some(ui.tb_max_opaque),
             IDC_AUTOSTART => Some(ui.autostart),
             IDC_START_MIN => Some(ui.start_min),
+            IDC_CLOSE_TRAY => Some(ui.close_to_tray),
             _ => None,
         }
     }
@@ -2272,13 +2412,13 @@ impl SettingsPanel {
             add(make("STATIC", "目标显示器", s, lx, 104, 86, 22, 0, font_bold), true, false);
             add(
                 make(
-                    "COMBOBOX",
+                    "BUTTON",
                     "",
-                    s | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
+                    btn_s,
                     lx + 96,
-                    100,
+                    99,
                     316,
-                    220,
+                    30,
                     IDC_MONITOR_SEL,
                     font,
                 ),
@@ -2316,33 +2456,13 @@ impl SettingsPanel {
 
             add(make("STATIC", "播放速度", s, lx, 383, 76, 22, 0, font), true, false);
             add(
-                make(
-                    "COMBOBOX",
-                    "",
-                    s | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
-                    lx + 82,
-                    379,
-                    174,
-                    220,
-                    IDC_SPEED,
-                    font,
-                ),
+                make("BUTTON", "", btn_s, lx + 82, 379, 174, 30, IDC_SPEED, font),
                 false,
                 false,
             );
             add(make("STATIC", "帧率上限", s, lx + 286, 383, 72, 22, 0, font), true, false);
             add(
-                make(
-                    "COMBOBOX",
-                    "",
-                    s | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
-                    lx + 364,
-                    379,
-                    180,
-                    180,
-                    IDC_FPS,
-                    font,
-                ),
+                make("BUTTON", "", btn_s, lx + 364, 379, 180, 30, IDC_FPS, font),
                 false,
                 false,
             );
@@ -2378,17 +2498,7 @@ impl SettingsPanel {
 
             add(make("STATIC", "特效强度", s, lx, 286, 76, 22, 0, font), true, false);
             add(
-                make(
-                    "COMBOBOX",
-                    "",
-                    s | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
-                    lx + 92,
-                    282,
-                    210,
-                    160,
-                    IDC_FX_INTENSITY,
-                    font,
-                ),
+                make("BUTTON", "", btn_s, lx + 92, 282, 210, 30, IDC_FX_INTENSITY, font),
                 false,
                 false,
             );
@@ -2417,17 +2527,7 @@ impl SettingsPanel {
             add(make("BUTTON", "", btn_s, lx + 86, 178, 132, 32, IDC_TB_COLOR_BTN, font), false, false);
             add(make("STATIC", "不透明度", s, lx + 258, 184, 76, 22, 0, font), true, false);
             add(
-                make(
-                    "COMBOBOX",
-                    "",
-                    s | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
-                    lx + 340,
-                    180,
-                    204,
-                    180,
-                    IDC_TB_ALPHA,
-                    font,
-                ),
+                make("BUTTON", "", btn_s, lx + 340, 180, 204, 30, IDC_TB_ALPHA, font),
                 false,
                 false,
             );
@@ -2450,33 +2550,22 @@ impl SettingsPanel {
             };
 
             add(make("STATIC", "已添加的桌面小部件", s, lx, 96, 200, 20, 0, font_bold), true, false);
-            add(
-                make(
-                    "LISTBOX",
-                    "",
-                    s | LBS_NOTIFY as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
-                    lx,
-                    118,
-                    544,
-                    102,
+            let list = unsafe {
+                wlist::create(
+                    parent,
                     IDC_WIDGET_LIST,
+                    sc(lx),
+                    sc(118 + TITLE_H),
+                    sc(544),
+                    sc(102),
                     font,
-                ),
-                false,
-                false,
-            );
+                    font_bold,
+                    sc(100) as f32 / 100.0,
+                )
+            };
+            add(list, false, false);
             add(
-                make(
-                    "COMBOBOX",
-                    "",
-                    s | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
-                    lx,
-                    234,
-                    240,
-                    220,
-                    IDC_WIDGET_KIND,
-                    font,
-                ),
+                make("BUTTON", "", btn_s, lx, 234, 240, 30, IDC_WIDGET_KIND, font),
                 false,
                 false,
             );
@@ -2541,27 +2630,49 @@ impl SettingsPanel {
             add(make("STATIC", "不弹出设置窗口，双击托盘图标可随时唤出", s, lx, 194, 420, 18, 0, small_font), true, true);
             add(make("BUTTON", "", btn_s, lx + 498, 176, 46, 28, IDC_START_MIN, font), false, false);
 
-            add(make("STATIC", "界面主题", s, lx, 246, 220, 20, 0, font_bold), true, false);
-            add(make("STATIC", "浅色适合白天办公，切换后立即生效并记住选择", s, lx, 266, 340, 18, 0, small_font), true, true);
-            add(make("BUTTON", "", btn_s, lx + 400, 244, 72, 30, IDC_THEME_DARK, font), false, false);
-            add(make("BUTTON", "", btn_s, lx + 476, 244, 68, 30, IDC_THEME_LIGHT, font), false, false);
+            add(make("STATIC", "点击关闭按钮时收进系统托盘", s, lx, 246, 300, 20, 0, font_bold), true, false);
+            add(make("STATIC", "关闭后后台继续运行壁纸与小部件，可从托盘完全退出", s, lx, 266, 460, 18, 0, small_font), true, true);
+            add(make("BUTTON", "", btn_s, lx + 498, 248, 46, 28, IDC_CLOSE_TRAY, font), false, false);
+
+            add(make("STATIC", "界面主题", s, lx, 318, 220, 20, 0, font_bold), true, false);
+            add(make("STATIC", "浅色适合白天办公，切换后立即生效并记住选择", s, lx, 338, 340, 18, 0, small_font), true, true);
+            add(make("BUTTON", "", btn_s, lx + 400, 316, 72, 30, IDC_THEME_DARK, font), false, false);
+            add(make("BUTTON", "", btn_s, lx + 476, 316, 68, 30, IDC_THEME_LIGHT, font), false, false);
         }
 
         drop(controls);
 
-        // 底部全局操作栏
-        let _ = make("STATIC", "", s, SIDEBAR_W + 26, 518, 320, 22, IDC_STATUS, small_font);
-        let _ = make("BUTTON", "应用更改", btn_s, WIN_W - 246, 510, 108, 36, IDC_APPLY, font_bold);
-        let _ = make("BUTTON", "隐藏到托盘", btn_s, WIN_W - 128, 510, 104, 36, IDC_CLOSE, font);
-
-        // 填充下拉框选项
-        fill_combo(dlg(parent, IDC_SPEED), &SPEED_LABELS);
-        fill_combo(dlg(parent, IDC_FPS), &["15 FPS（省电）", "24 FPS（电影）", "30 FPS（均衡）", "60 FPS（高刷）"]);
-        fill_combo(dlg(parent, IDC_FX_INTENSITY), &["柔和", "标准", "绚丽"]);
-        fill_combo(dlg(parent, IDC_TB_ALPHA), &["20%（通透）", "40%（轻盈）", "60%（均衡）", "80%（浓厚）", "100%（不透明）"]);
-        let w_labels: Vec<&str> = WidgetKind::ALL.iter().map(|k| k.label()).collect();
-        fill_combo(dlg(parent, IDC_WIDGET_KIND), &w_labels);
-        SendMessageW(dlg(parent, IDC_WIDGET_KIND), CB_SETCURSEL, WPARAM(0), LPARAM(0));
+        // 填充下拉框选项（自绘，不再使用原生 COMBOBOX）
+        combo::register(IDC_SPEED, SPEED_LABELS.iter().map(|s| s.to_string()).collect());
+        combo::register(
+            IDC_FPS,
+            ["15 FPS（省电）", "24 FPS（电影）", "30 FPS（均衡）", "60 FPS（高刷）"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        );
+        combo::register(
+            IDC_FX_INTENSITY,
+            ["柔和", "标准", "绚丽"].iter().map(|s| s.to_string()).collect(),
+        );
+        combo::register(
+            IDC_TB_ALPHA,
+            [
+                "20%（通透）",
+                "40%（轻盈）",
+                "60%（均衡）",
+                "80%（浓厚）",
+                "100%（不透明）",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        );
+        combo::register(
+            IDC_WIDGET_KIND,
+            WidgetKind::ALL.iter().map(|k| k.label().to_string()).collect(),
+        );
+        combo::register(IDC_MONITOR_SEL, Vec::new());
 
         // 原生下拉框 / 输入框 / 列表框跟随当前主题，避免出现异色方块
         let light = THEME_LIGHT.load(Ordering::Relaxed) == 1;
@@ -2569,22 +2680,7 @@ impl SettingsPanel {
     }
 
     fn is_card_label(&self, hwnd: HWND) -> bool {
-        if self.controls.lock().unwrap().card_labels.contains(&hwnd) {
-            return true;
-        }
-        // 下拉框自身不画底板，落在卡片内时按卡片色铺底，避免出现浅色方块
-        const CARD_COMBOS: [i32; 6] = [
-            IDC_MONITOR_SEL,
-            IDC_SPEED,
-            IDC_FPS,
-            IDC_FX_INTENSITY,
-            IDC_TB_ALPHA,
-            IDC_WIDGET_KIND,
-        ];
-        let parent = self.hwnd();
-        CARD_COMBOS
-            .iter()
-            .any(|&id| unsafe { dlg(parent, id) == hwnd })
+        self.controls.lock().unwrap().card_labels.contains(&hwnd)
     }
 
     fn is_muted_label(&self, hwnd: HWND) -> bool {
@@ -2614,6 +2710,21 @@ unsafe fn dark_control_theme(h: HWND, theme: &str) {
     }
     let name = wide(theme);
     let _ = SetWindowTheme(h, PCWSTR(name.as_ptr()), PCWSTR::null());
+}
+
+/// 应用窗口圆角：Win11 用 DWM 原生圆角（带抗锯齿），Win10 用圆角窗口区域兜底。
+unsafe fn apply_window_corners(hwnd: HWND, radius: i32) {
+    if crate::win::windows_build() >= 22000 {
+        let pref = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const DWM_WINDOW_CORNER_PREFERENCE as *const c_void,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+        return;
+    }
+    round_window_region(hwnd, radius);
 }
 
 /// Win10 没有 DWM 圆角属性，用圆角窗口区域把矩形外框裁出弧度。
@@ -2656,14 +2767,6 @@ unsafe fn make_font(height: i32, weight: i32) -> HFONT {
 
 unsafe fn dlg(parent: HWND, id: i32) -> HWND {
     GetDlgItem(parent, id).unwrap_or(HWND(std::ptr::null_mut()))
-}
-
-unsafe fn fill_combo(cb: HWND, items: &[&str]) {
-    SendMessageW(cb, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
-    for item in items {
-        let w = wide(item);
-        SendMessageW(cb, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
-    }
 }
 
 unsafe fn set_text(parent: HWND, id: i32, text: &str) {
@@ -3020,12 +3123,9 @@ unsafe extern "system" fn panel_wnd_proc(
                 let ctrl = HWND(lparam.0 as *mut c_void);
                 let in_card = p.is_card_label(ctrl);
                 let muted = p.is_muted_label(ctrl);
-                let is_status = ctrl == dlg(hwnd, IDC_STATUS);
                 SetTextColor(
                     hdc,
-                    COLORREF(if is_status {
-                        pal().cr_accent
-                    } else if muted {
+                    COLORREF(if muted {
                         pal().cr_muted
                     } else {
                         pal().cr_text
@@ -3068,7 +3168,26 @@ unsafe extern "system" fn panel_wnd_proc(
         }
         WM_CLOSE => {
             if let Some(p) = panel_of(hwnd) {
-                p.hide();
+                let to_tray = p.ui.lock().map(|u| u.close_to_tray).unwrap_or(true);
+                if to_tray {
+                    // 关闭窗口 = 收进托盘；先把未落地的改动刷下去
+                    let _ = KillTimer(hwnd, TIMER_APPLY);
+                    p.apply_from_ui();
+                    p.hide();
+                    p.set_status("已收进系统托盘，双击托盘图标可重新打开");
+                } else {
+                    let _ = KillTimer(hwnd, TIMER_APPLY);
+                    p.apply_from_ui();
+                    if let Some(hooks) = crate::app::hooks() {
+                        (hooks.quit)();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if let Some(p) = panel_of(hwnd) {
+                p.on_timer(wparam.0);
             }
             LRESULT(0)
         }
