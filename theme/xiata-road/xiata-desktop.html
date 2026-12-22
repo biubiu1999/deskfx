@@ -38,10 +38,9 @@
   // - 没有活跃涟漪时完全跳过全屏 WebGL 着色（只保留上一帧静态画面），
   //   避免 1920×1080 全屏片元着色器持续占用 GPU 进程；
   // - 2D 层（松针 / 浮尘 / 光标光晕）全部使用预渲染精灵图，
-  //   不再每帧创建路径、渐变或 shadowBlur；主循环限制在约 60fps。
+  //   不再每帧创建路径、渐变或 shadowBlur，轻量到可以直接跟随显示器刷新率。
   // ─────────────────────────────────────────────────────────────
   const MAX_RIPPLES = 12;
-  const FRAME_MS = 15;              // 约 60fps 上限
 
   const glCanvas = document.getElementById('gl');
   const canvas = document.getElementById('fx');
@@ -66,7 +65,7 @@
   const mouse = { x: -9999, y: -9999, active: false };
   let needles = [], dust = [], trail = [], ripples = [], followers = [];
 
-  let traveled = 0, lastMove = 0, lastRipple = 0, lastFrame = 0, lastPaint = 0;
+  let traveled = 0, lastMove = 0, lastRipple = 0, lastFrame = 0;
 
   const rand = (a, b) => a + Math.random() * (b - a);
   const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
@@ -391,12 +390,9 @@
 
   function step(now) {
     requestAnimationFrame(step);
-    // 限制到约 60fps：99Hz 屏上无需每帧重绘整个 2D 画布
-    if (now - lastPaint < FRAME_MS) return;
     const t = now / 1000;
     const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0.016;
     lastFrame = now;
-    lastPaint = now;
 
     // 推进涟漪
     const hadRipples = ripples.length > 0;
