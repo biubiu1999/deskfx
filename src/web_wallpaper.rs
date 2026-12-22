@@ -661,11 +661,13 @@ impl Drop for WebSlot {
 /// 目的：鼠标采样和“窗口遮挡扫描”都不该占用 UI 线程。
 /// 原实现用 `SetTimer(16ms)` + `WM_TIMER` 驱动，而同线程的小部件重排经常阻塞 100~800ms，
 /// `WM_TIMER` 会被合并丢弃，鼠标位置转发就被“憋成一阵一阵”，页面上的光晕自然滞后。
+type MonitorRect = (i32, i32, i32, i32);
+
 struct DesktopProbe {
     /// 需要检测遮挡的显示器矩形（UI 线程随 sync 更新）。
     targets: Mutex<Vec<RECT>>,
     /// 每块屏幕的遮挡结果：rect 元组 -> (是否被遮挡, 遮挡者描述)。
-    results: Mutex<HashMap<(i32, i32, i32, i32), (bool, String)>>,
+    results: Mutex<HashMap<MonitorRect, (bool, String)>>,
     /// 是否还有交互网页壁纸需要转发鼠标；没有时线程不再刷唤醒消息。
     active: AtomicBool,
 }
@@ -745,7 +747,7 @@ impl WebWallpaperManager {
                         .lock()
                         .map(|v| v.clone())
                         .unwrap_or_default();
-                    let mut map: HashMap<(i32, i32, i32, i32), (bool, String)> =
+                    let mut map: HashMap<MonitorRect, (bool, String)> =
                         HashMap::with_capacity(targets.len());
                     for r in targets {
                         let occ = find_occluding_window(r);
@@ -865,10 +867,10 @@ impl WebWallpaperManager {
             let cls = wide(WEB_WALLPAPER_CLASS);
             let host_hwnd = unsafe {
                 match CreateWindowExW(
-                    WINDOW_EX_STYLE((WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) as u32),
+                    WINDOW_EX_STYLE(WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0),
                     PCWSTR(cls.as_ptr()),
                     PCWSTR::null(),
-                    WINDOW_STYLE((WS_CHILD.0 | WS_VISIBLE.0 | WS_CLIPCHILDREN.0) as u32),
+                    WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_CLIPCHILDREN.0),
                     rect.left - ox,
                     rect.top - oy,
                     w,

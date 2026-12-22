@@ -179,7 +179,7 @@ fn load_set_wca() -> Option<SetWindowCompositionAttributeFn> {
     unsafe {
         let hmod = GetModuleHandleW(w!("user32.dll")).ok()?;
         let proc = GetProcAddress(hmod, s!("SetWindowCompositionAttribute"))?;
-        Some(std::mem::transmute::<_, SetWindowCompositionAttributeFn>(proc))
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, SetWindowCompositionAttributeFn>(proc))
     }
 }
 

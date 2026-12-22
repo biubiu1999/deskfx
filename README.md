@@ -16,7 +16,7 @@
    - **记事本（Note）**：桌面便签，双击或右键「编辑内容...」修改标题与多行正文。
    - **图标分类盒（Folder）**：类似 Fences 的桌面图标收纳盒，支持直接从桌面/资源管理器拖入文件、快捷方式或文件夹，自动读取系统真实图标，单击启动，点击标题栏右侧 `▾`/`▸` 或双击标题栏折叠/展开，右键可增删条目、重命名或清空（移出不会删除原文件）。
    - **其他部件**：数字/模拟时钟、天气（WinHTTP HTTPS 获取）、待办清单等。
-   - 静态部件（记事本/图标分类盒）空闲时不做定时器重绘，零额外 CPU 占用。
+   - 静态部件（记事本/图标分类盒）空闲时不做定时器重绘；图标分类盒由后台线程每 2 秒巡检一次桌面图标，不阻塞 UI 线程。
 
 ---
 
@@ -48,7 +48,7 @@ src/
 ├── main.rs            # 程序入口、DPI 感知、单实例/初始化、消息循环
 ├── app.rs             # 应用状态协调（壁纸、任务栏、托盘、小部件、设置面板）
 ├── config.rs          # 配置模型与原子持久化（%APPDATA%\DeskFX\config.json）
-├── logger.rs          # 轻量文件日志（%APPDATA%\DeskFX\deskfx.log）
+├── logger.rs          # 轻量文件日志（默认关闭，DESKFX_LOG=1 时写入 %APPDATA%\DeskFX\deskfx.log）
 ├── wallpaper.rs       # 动态壁纸线程调度、WorkerW 宿主挂载与全屏省电暂停
 ├── web_wallpaper.rs   # WebView2 交互式 HTML 壁纸（多屏主题、鼠标转发、遮挡暂停）
 ├── taskbar.rs         # 任务栏风格应用（SetWindowCompositionAttribute）与退出恢复
@@ -85,7 +85,7 @@ tools/
 | 文件 | 路径 | 说明 |
 | --- | --- | --- |
 | 配置文件 | `%APPDATA%\DeskFX\config.json` | 壁纸、任务栏、小部件与常规设置（JSON 格式，可手动备份或删除重置） |
-| 运行日志 | `%APPDATA%\DeskFX\deskfx.log` | 启动信息、壁纸/任务栏状态及错误日志，排查问题时优先查看 |
+| 运行日志 | `%APPDATA%\DeskFX\deskfx.log` | 默认不生成；需要排查问题时设置环境变量 `DESKFX_LOG=1` 启动，即写入启动信息、壁纸/任务栏状态及错误日志 |
 | 开机自启 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\DeskFX` | 勾选「开机自动启动」时写入的当前 `exe` 路径 |
 
 ---

@@ -593,7 +593,7 @@ fn days_in_month(year: u16, month: u16) -> u32 {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => {
-            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
                 29
             } else {
                 28
@@ -713,7 +713,7 @@ fn sample_system(state: &mut WidgetState) -> (f64, f64, u64, u32, u32, u64) {
     unsafe {
         let _ = GlobalMemoryStatusEx(&mut mem);
     }
-    let gb = (1024.0 * 1024.0 * 1024.0) as f64;
+    let gb = 1024.0 * 1024.0 * 1024.0;
     let mem_total = mem.ullTotalPhys as f64 / gb;
     let mem_used = mem.ullTotalPhys.saturating_sub(mem.ullAvailPhys) as f64 / gb;
 
@@ -1125,7 +1125,7 @@ pub fn dir_scroll(cfg: &WidgetConfig, state: &mut WidgetState, delta_lines: i32)
         DirViewMode::List => (entries.len(), dir_list_visible_rows(cfg.h)),
         DirViewMode::Grid => {
             let (cols, _, vis) = dir_grid_metrics(cfg.w, cfg.h);
-            ((entries.len() + cols - 1) / cols, vis)
+            (entries.len().div_ceil(cols), vis)
         }
     };
     let max_scroll = total_rows.saturating_sub(visible_rows);
@@ -1144,7 +1144,7 @@ pub fn dir_scroll(cfg: &WidgetConfig, state: &mut WidgetState, delta_lines: i32)
 
 /// 判断是否点中顶栏左侧 `←` 返回上级按钮。
 pub fn dirs_back_btn_hit(cfg: &WidgetConfig, state: &WidgetState, cx: i32, cy: i32) -> bool {
-    if cfg.kind != WidgetKind::Dirs || cy < 5 || cy > DIRS_HEADER_H - 4 || cx < 6 || cx > 34 {
+    if cfg.kind != WidgetKind::Dirs || !(5..=DIRS_HEADER_H - 4).contains(&cy) || !(6..=34).contains(&cx) {
         return false;
     }
     matches!(
@@ -1160,8 +1160,7 @@ pub fn dirs_back_btn_hit(cfg: &WidgetConfig, state: &WidgetState, cx: i32, cy: i
 /// 判断是否点中顶栏「图标 / 列表」视图切换按钮。
 pub fn dirs_view_btn_hit(cfg: &WidgetConfig, cx: i32, cy: i32) -> bool {
     cfg.kind == WidgetKind::Dirs
-        && cy >= 5
-        && cy <= DIRS_HEADER_H - 4
+        && (5..=DIRS_HEADER_H - 4).contains(&cy)
         && cx >= cfg.w - 91
         && cx <= cfg.w - 65
 }
@@ -1169,8 +1168,7 @@ pub fn dirs_view_btn_hit(cfg: &WidgetConfig, cx: i32, cy: i32) -> bool {
 /// 判断是否点中顶栏右侧「在资源管理器中打开」按钮。
 pub fn dirs_open_btn_hit(cfg: &WidgetConfig, cx: i32, cy: i32) -> bool {
     cfg.kind == WidgetKind::Dirs
-        && cy >= 5
-        && cy <= DIRS_HEADER_H - 4
+        && (5..=DIRS_HEADER_H - 4).contains(&cy)
         && cx >= cfg.w - 63
         && cx <= cfg.w - 37
 }
@@ -1555,7 +1553,7 @@ fn draw_dirs(surface: &mut Surface, cfg: &WidgetConfig, state: &mut WidgetState)
         }
         DirViewMode::Grid => {
             let (cols, cell_w, vis) = dir_grid_metrics(cfg.w, cfg.h);
-            let total_rows = (entries_snapshot.len() + cols - 1) / cols;
+            let total_rows = entries_snapshot.len().div_ceil(cols);
             let max_scroll = total_rows.saturating_sub(vis);
             let start_row = scroll_pos.min(max_scroll);
             let start_idx = start_row * cols;

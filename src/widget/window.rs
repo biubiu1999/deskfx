@@ -195,11 +195,11 @@ impl WidgetWindow {
             let cls = wide(WIDGET_CLASS);
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(
-                    (WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as u32,
+                    WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0,
                 ),
                 PCWSTR(cls.as_ptr()),
                 PCWSTR::null(),
-                WINDOW_STYLE(WS_POPUP.0 as u32),
+                WINDOW_STYLE(WS_POPUP.0),
                 me.cfg.x,
                 me.cfg.y,
                 me.cfg.w,
@@ -276,11 +276,11 @@ impl WidgetWindow {
             let cls = wide(BACKDROP_CLASS);
             CreateWindowExW(
                 WINDOW_EX_STYLE(
-                    (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as u32,
+                    WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0,
                 ),
                 PCWSTR(cls.as_ptr()),
                 PCWSTR::null(),
-                WINDOW_STYLE((WS_CHILD.0 | WS_VISIBLE.0) as u32),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
                 bx,
                 by,
                 self.cfg.w,
@@ -672,8 +672,7 @@ impl WidgetWindow {
         matches!(
             self.cfg.kind,
             WidgetKind::Folder | WidgetKind::Dirs | WidgetKind::Todo
-        ) && cy >= 0
-            && cy <= kinds::FOLDER_HEADER_H
+        ) && (0..=kinds::FOLDER_HEADER_H).contains(&cy)
             && cx >= self.cfg.w - kinds::FOLDER_TOGGLE_W
             && cx <= self.cfg.w
     }
@@ -681,20 +680,19 @@ impl WidgetWindow {
     fn is_header_move_zone(&self, cx: i32, cy: i32) -> bool {
         match self.cfg.kind {
             WidgetKind::Folder => {
-                cy >= 0 && cy <= kinds::FOLDER_HEADER_H && !self.is_collapse_button(cx, cy)
+                (0..=kinds::FOLDER_HEADER_H).contains(&cy) && !self.is_collapse_button(cx, cy)
             }
             WidgetKind::Dirs => {
-                cy >= 0
-                    && cy <= kinds::DIRS_HEADER_H
+                (0..=kinds::DIRS_HEADER_H).contains(&cy)
                     && !self.is_collapse_button(cx, cy)
                     && !kinds::dirs_back_btn_hit(&self.cfg, &self.state, cx, cy)
                     && !kinds::dirs_view_btn_hit(&self.cfg, cx, cy)
                     && !kinds::dirs_open_btn_hit(&self.cfg, cx, cy)
             }
             WidgetKind::Todo => {
-                cy >= 0 && cy <= kinds::FOLDER_HEADER_H && !self.is_collapse_button(cx, cy)
+                (0..=kinds::FOLDER_HEADER_H).contains(&cy) && !self.is_collapse_button(cx, cy)
             }
-            WidgetKind::Note => cy >= 0 && cy <= 36 && cx >= 0 && cx <= self.cfg.w,
+            WidgetKind::Note => (0..=36).contains(&cy) && cx >= 0 && cx <= self.cfg.w,
             _ => true,
         }
     }
@@ -892,7 +890,7 @@ impl WidgetWindow {
                     }
                     let inner_w = (w - desktop_icons::FENCE_PAD_X * 2).max(spacing.x);
                     let cols = (inner_w / spacing.x).max(1) as usize;
-                    let rows = (count + cols - 1) / cols;
+                    let rows = count.div_ceil(cols);
                     (kinds::FOLDER_HEADER_H
                         + desktop_icons::FENCE_PAD_TOP
                         + (rows as i32) * spacing.y
@@ -1057,7 +1055,6 @@ impl WidgetWindow {
             self.cfg.done[todo_idx] = !self.cfg.done[todo_idx];
             self.persist_self();
             self.render();
-            return;
         }
     }
 
@@ -1836,7 +1833,7 @@ fn show_edit_dialog(
             WINDOW_EX_STYLE(0),
             PCWSTR(cls.as_ptr()),
             PCWSTR(cap_w.as_ptr()),
-            WINDOW_STYLE((WS_CAPTION.0 | WS_SYSMENU.0 | WS_POPUP.0) as u32),
+            WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0 | WS_POPUP.0),
             x,
             y,
             w,
@@ -1877,7 +1874,7 @@ fn show_edit_dialog(
                 WINDOW_EX_STYLE(0),
                 w!("STATIC"),
                 PCWSTR(t.as_ptr()),
-                WINDOW_STYLE((WS_CHILD.0 | WS_VISIBLE.0) as u32),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
                 lx,
                 ly,
                 lw,
@@ -1897,8 +1894,7 @@ fn show_edit_dialog(
             w!("EDIT"),
             PCWSTR::null(),
             WINDOW_STYLE(
-                (WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32)
-                    as u32,
+                WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
             ),
             72,
             14,
@@ -1922,14 +1918,14 @@ fn show_edit_dialog(
                 w!("EDIT"),
                 PCWSTR::null(),
                 WINDOW_STYLE(
-                    (WS_CHILD.0
+                    WS_CHILD.0
                         | WS_VISIBLE.0
                         | WS_BORDER.0
                         | WS_TABSTOP.0
                         | WS_VSCROLL.0
                         | ES_MULTILINE as u32
                         | ES_AUTOVSCROLL as u32
-                        | ES_WANTRETURN as u32) as u32,
+                        | ES_WANTRETURN as u32
                 ),
                 16,
                 76,
@@ -1957,7 +1953,7 @@ fn show_edit_dialog(
             w!("BUTTON"),
             PCWSTR(t_save.as_ptr()),
             WINDOW_STYLE(
-                (WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32) as u32,
+                WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
             ),
             216,
             btn_y,
@@ -1976,7 +1972,7 @@ fn show_edit_dialog(
             WINDOW_EX_STYLE(0),
             w!("BUTTON"),
             PCWSTR(t_cancel.as_ptr()),
-            WINDOW_STYLE((WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_PUSHBUTTON as u32) as u32),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_PUSHBUTTON as u32),
             310,
             btn_y,
             82,
@@ -2230,7 +2226,7 @@ unsafe extern "system" fn widget_wnd_proc(
         }
         WM_COMMAND => {
             if let Some(w) = widget_of(hwnd) {
-                w.handle_command(wparam.0 as usize);
+                w.handle_command(wparam.0);
             }
             LRESULT(0)
         }

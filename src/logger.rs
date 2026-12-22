@@ -1,6 +1,7 @@
 //! 极简文件日志。
 //!
-//! 只在出错或调试时使用，避免引入额外依赖。日志文件位于 `%APPDATA%\DeskFX\deskfx.log`。
+//! 默认不写日志文件；排查问题时设置环境变量 `DESKFX_LOG=1` 再启动，
+//! 日志会追加到 `%APPDATA%\DeskFX\deskfx.log`。
 
 use std::io::Write;
 use std::sync::Mutex;
@@ -8,24 +9,27 @@ use std::sync::OnceLock;
 
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-static LOG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
 static FILE: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
 
 fn ensure_logger() -> &'static Mutex<Option<std::fs::File>> {
     FILE.get_or_init(|| {
-        let path = std::env::var_os("APPDATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("DeskFX")
-            .join("deskfx.log");
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        // 追加模式打开，超过 1MB 时截断重开
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .ok();
-        LOG_PATH.set(path).ok();
+        let enabled = std::env::var_os("DESKFX_LOG")
+            .is_some_and(|v| !v.is_empty() && v != "0");
+        let file = if enabled {
+            let path = std::env::var_os("APPDATA")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("DeskFX")
+                .join("deskfx.log");
+            let _ = std::fs::create_dir_all(path.parent().unwrap());
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .ok()
+        } else {
+            None
+        };
         Mutex::new(file)
     })
 }

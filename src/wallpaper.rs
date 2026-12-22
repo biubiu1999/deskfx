@@ -367,7 +367,7 @@ impl MouseEffectState {
         // 读取鼠标位置并按距离阈值生成新节点
         if !all_occluded {
             if let Some((px, py)) = cursor_pos() {
-                let moved = self.last_cursor.map_or(false, |prev| prev != (px, py));
+                let moved = self.last_cursor.is_some_and(|prev| prev != (px, py));
                 self.last_cursor = Some((px, py));
                 if moved {
                     let lx = (px - vx) as f32;
@@ -569,9 +569,7 @@ fn render_loop(
                 }
             } else {
                 cached_global_occluded = false;
-                for o in &mut cached_occlusions {
-                    *o = false;
-                }
+                cached_occlusions.fill(false);
             }
         }
 

@@ -163,6 +163,7 @@ impl Surface {
     }
 
     /// 描边抗锯齿圆角矩形。
+    #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(
         &mut self,
         x: f32,
@@ -455,7 +456,7 @@ impl Drop for Surface {
 }
 
 unsafe fn create_dib(mem_dc: HDC, width: i32, height: i32) -> Result<(HBITMAP, *mut u8), String> {
-    let mut bmi = BITMAPINFO {
+    let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: width,
@@ -471,7 +472,7 @@ unsafe fn create_dib(mem_dc: HDC, width: i32, height: i32) -> Result<(HBITMAP, *
     let mut bits: *mut u8 = std::ptr::null_mut();
     let dib = CreateDIBSection(
         mem_dc,
-        &mut bmi,
+        &bmi,
         DIB_RGB_COLORS,
         &mut bits as *mut *mut u8 as *mut *mut c_void,
         HANDLE::default(),

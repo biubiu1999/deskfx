@@ -353,14 +353,14 @@ impl WidgetConfig {
             WidgetKind::Dirs => {
                 let default_dir = std::env::var_os("USERPROFILE")
                     .map(std::path::PathBuf::from)
-                    .and_then(|base| {
+                    .map(|base| {
                         for sub in ["Documents", "Downloads"] {
                             let p = base.join(sub);
                             if p.is_dir() {
-                                return Some(p);
+                                return p;
                             }
                         }
-                        Some(base)
+                        base
                     })
                     .unwrap_or_else(|| std::path::PathBuf::from("C:\\"));
                 let name = default_dir

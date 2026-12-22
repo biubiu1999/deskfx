@@ -979,7 +979,7 @@ fn compile_shader(src: &str, entry: &str, target: &str) -> Result<Vec<u8>, Strin
         let hr = D3DCompile(
             bytes.as_ptr() as *const c_void,
             bytes.len(),
-            PCSTR(b"shader.hlsl\0".as_ptr()),
+            PCSTR(c"shader.hlsl".as_ptr() as *const u8),
             None,
             None::<&ID3DInclude>,
             PCSTR(entry_z.as_ptr()),

@@ -53,8 +53,16 @@
   let hexs = [];
   let particles = [];
   let gridSize = 34;          // 六边形外接圆半径
+  let R = gridSize * 2.1;     // 光晕影响半径
+  let R2 = R * R;             // 平方半径，用于距离早退
   const mouse = { x: -9999, y: -9999, active: false };
   const ghost = { x: 0, y: 0, t: 0 };   // 无人操作时的自动巡游光点
+  const WHITE = [255, 255, 255];
+  // 预计算单位正六边形 6 个顶点，避免每帧对每个六边形重复做三角计算
+  const HEX_CORNERS = Array.from({ length: 6 }, (_, i) => {
+    const a = Math.PI / 180 * (60 * i);
+    return [Math.cos(a), Math.sin(a)];
+  });
 
   function rand(a, b) { return a + Math.random() * (b - a); }
 
@@ -91,15 +99,17 @@
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     // 屏幕越宽格子越大，控制密度
     gridSize = Math.max(38, Math.min(54, W / 34));
+    R = gridSize * 2.1;
+    R2 = R * R;
     buildGrid();
   }
 
   function hexPath(x, y, size) {
     ctx.beginPath();
     for (let i = 0; i < 6; i++) {
-      const a = Math.PI / 180 * (60 * i);
-      const px = x + size * Math.cos(a);
-      const py = y + size * Math.sin(a);
+      const corner = HEX_CORNERS[i];
+      const px = x + size * corner[0];
+      const py = y + size * corner[1];
       i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
     }
     ctx.closePath();
@@ -124,9 +134,9 @@
 
   function proximity(hex, px, py) {
     const dx = hex.x - px, dy = hex.y - py;
-    const d = Math.hypot(dx, dy);
-    const R = gridSize * 2.1;
-    return Math.max(0, 1 - d / R);
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= R2) return 0;
+    return 1 - Math.sqrt(d2) / R;
   }
 
   function step(now) {
@@ -143,11 +153,11 @@
 
     ctx.clearRect(0, 0, W, H);
 
-    const R = gridSize * 2.1;
-
+    let shadowOn = false;
     for (const h of hexs) {
-      const p = Math.max(proximity(h, tx, ty), proximity(h, ghost.x, ghost.y) * 0.55);
-      const target = p;
+      const d1 = proximity(h, tx, ty);
+      const d2 = proximity(h, ghost.x, ghost.y) * 0.55;
+      const target = d1 > d2 ? d1 : d2;
       h.glow += (target - h.glow) * 0.12;   // 平滑趋近
 
       const breath = 0.10 + 0.05 * Math.sin(t * h.breathe + h.phase);
@@ -158,8 +168,10 @@
       if (h.glow > 0.05) {
         ctx.shadowColor = rgba(h.color, h.glow * 0.9);
         ctx.shadowBlur = 18 * h.glow;
-      } else {
+        shadowOn = true;
+      } else if (shadowOn) {
         ctx.shadowBlur = 0;
+        shadowOn = false;
       }
 
       // 填充
@@ -175,11 +187,11 @@
       // 高亮时中心再叠一层亮色
       if (h.glow > 0.3) {
         hexPath(h.x, h.y, size * 0.55);
-        ctx.fillStyle = rgba([255, 255, 255], (h.glow - 0.3) * 0.25);
+        ctx.fillStyle = rgba(WHITE, (h.glow - 0.3) * 0.25);
         ctx.fill();
       }
-      ctx.shadowBlur = 0;
     }
+    if (shadowOn) ctx.shadowBlur = 0;
 
     // 轨迹粒子
     for (let i = particles.length - 1; i >= 0; i--) {

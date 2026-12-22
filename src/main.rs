@@ -243,8 +243,8 @@ fn main() {
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0).as_bool() {
-            let _ = TranslateMessage(&mut msg);
-            DispatchMessageW(&mut msg);
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
     }
 

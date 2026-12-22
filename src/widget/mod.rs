@@ -21,6 +21,8 @@ pub use window::{EventQueue, WidgetEvent, WidgetWindow};
 
 /// 小部件管理器：按配置创建 / 更新 / 销毁部件窗口，并始终保持索引同步。
 pub struct WidgetManager {
+    // WidgetWindow 的裸指针会交给 Win32 窗口保存，必须保持堆地址稳定，不能用 Vec 值存储
+    #[allow(clippy::vec_box)]
     windows: Vec<Box<WidgetWindow>>,
     shared: Arc<Mutex<Config>>,
     events: EventQueue,

@@ -640,6 +640,8 @@ pub fn load_app_icon(size: i32) -> HICON {
         };
         if let Ok(handle) = LoadImageW(
             module_instance(),
+            // 资源 ID 1 的 MAKEINTRESOURCE 写法：低 16 位为整数 ID，必须原样传指针 0x1
+            #[allow(clippy::manual_dangling_ptr)]
             PCWSTR(1usize as *const u16),
             IMAGE_ICON,
             size,
