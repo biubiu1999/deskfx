@@ -49,7 +49,6 @@ pub fn init_config(path: PathBuf, cfg: Config) -> Arc<Mutex<Config>> {
 }
 
 /// 取共享配置。
-#[allow(dead_code)]
 pub fn config() -> Option<Arc<Mutex<Config>>> {
     SHARED.get().cloned()
 }
@@ -139,3 +138,23 @@ pub fn sync_web_wallpaper() {
 pub const WM_PUMP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
 /// 请求主线程同步交互网页壁纸层的消息。
 pub const WM_SYNC_WEB: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
+/// 后台探针线程发现光标变化时唤醒主线程转发鼠标位置的消息。
+pub const WM_MOUSE_TICK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
+
+/// 后台探针线程发现光标/按键状态变化时唤醒主线程。
+///
+/// 之前用 `SetTimer(16ms)` + `WM_TIMER` 驱动鼠标转发，而 `WM_TIMER` 是低优先级消息、
+/// 会被同线程的长时间阻塞合并丢弃（实测 2 秒只跑 13~35 次），导致鼠标位置被“攒成一阵一阵”。
+pub fn wake_mouse_tick() {
+    let hwnd = main_hwnd();
+    if !hwnd.0.is_null() {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                hwnd,
+                WM_MOUSE_TICK,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    }
+}

@@ -162,22 +162,13 @@ impl SettingsPanel {
             let ptr = &*panel as *const SettingsPanel as usize;
             SetWindowLongPtrW(hwnd, GWL_USERDATA, ptr as isize);
 
-            // 预初始化 WebView2（打开设置面板时秒开）
-            panel.ensure_webview(ptr);
+            // 延迟到 show() 时再创建 WebView2，关闭面板时立即释放，避免后台常驻占用 GPU/DWM 拖慢桌面
             Ok(panel)
         }
     }
 
     fn hwnd(&self) -> HWND {
         HWND(self.hwnd.load(Ordering::Relaxed) as *mut c_void)
-    }
-
-    #[allow(dead_code)]
-    pub fn apply_theme(&self, light: bool) {
-        self.exec_js(&format!(
-            "window.__deskfx_set_theme&&window.__deskfx_set_theme({});",
-            if light { "true" } else { "false" }
-        ));
     }
 
     pub fn show(&self) {
@@ -188,6 +179,11 @@ impl SettingsPanel {
         unsafe {
             let _ = ShowWindow(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
+        }
+        let has_wv = self.wv.lock().map(|g| g.webview.is_some()).unwrap_or(false);
+        if !has_wv {
+            self.ensure_webview(self as *const SettingsPanel as usize);
+            return;
         }
         if let Ok(guard) = self.wv.lock() {
             if let Some(ctrl) = &guard.controller {
@@ -204,15 +200,18 @@ impl SettingsPanel {
         if h.0.is_null() {
             return;
         }
-        if let Ok(guard) = self.wv.lock() {
-            if let Some(ctrl) = &guard.controller {
-                unsafe {
-                    let _ = ctrl.SetIsVisible(false);
-                }
-            }
-        }
         unsafe {
             let _ = ShowWindow(h, SW_HIDE);
+        }
+        // 关闭面板时销毁 WebView2，避免后台常驻占用 GPU/DWM 拖慢桌面
+        if let Ok(mut guard) = self.wv.lock() {
+            if let Some(ctrl) = guard.controller.take() {
+                unsafe {
+                    let _ = ctrl.Close();
+                }
+            }
+            guard.webview = None;
+            guard.initializing = false;
         }
     }
 

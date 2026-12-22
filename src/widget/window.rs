@@ -241,7 +241,7 @@ impl WidgetWindow {
 
         me.apply_z_order();
         unsafe {
-            let interval = if is_folder { 500 } else { 1000 };
+            let interval = if is_folder { 2000 } else { 1000 };
             SetTimer(hwnd, TIMER_REDRAW, interval, None);
         }
         me.render();

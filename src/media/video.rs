@@ -12,7 +12,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFAttributes, IMFMediaType, IMFSample, IMFSourceReader, MFCreateAttributes,
     MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video, MFShutdown, MFStartup,
     MFVideoFormat_NV12, MFSTARTUP_LITE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_VERSION,
+    MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -54,9 +54,10 @@ impl VideoDecoder {
 
             let url = wide(path);
             let mut attrs: Option<IMFAttributes> = None;
-            MFCreateAttributes(&mut attrs, 0)
+            MFCreateAttributes(&mut attrs, 1)
                 .map_err(|e| format!("MFCreateAttributes 失败: {e:?}"))?;
             let attrs = attrs.ok_or("创建 MF 属性失败")?;
+            let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
 
             let reader = MFCreateSourceReaderFromURL(PCWSTR(url.as_ptr()), Some(&attrs))
                 .map_err(|e| format!("打开视频失败: {e:?}"))?;

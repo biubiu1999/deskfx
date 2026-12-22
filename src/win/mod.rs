@@ -13,15 +13,25 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
-    REG_VALUE_TYPE,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
-    IsZoomed, LoadIconW, LoadImageW, SendMessageTimeoutW, GWL_EXSTYLE, GW_HWNDNEXT, HICON,
-    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, SMTO_NORMAL, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic,
+    IsWindowVisible, IsZoomed, LoadIconW, LoadImageW, SendMessageTimeoutW, GWL_EXSTYLE,
+    GW_HWNDNEXT, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, SMTO_NORMAL,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
+
+/// 提高系统定时器精度（单位毫秒）。
+///
+/// 后台鼠标采样线程按 8ms 节拍读取光标，默认 15.6ms 的调度粒度会让采样掉到 ~60Hz，
+/// 在 99Hz/120Hz 屏幕上表现为互动延迟不均。这里把精度提到 1ms。
+pub fn time_begin_period(ms: u32) {
+    unsafe {
+        windows::Win32::Media::timeBeginPeriod(ms);
+    }
+}
 
 /// 取当前进程模块句柄。
 pub fn module_instance() -> HINSTANCE {
@@ -444,20 +454,36 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
     }
 }
 
-/// 检测指定显示器是否被任意可见的全屏或最大化窗口遮挡（不依赖焦点所在屏幕，多屏均可准确省电）。
-pub fn is_monitor_occluded(mon_rect: RECT) -> bool {
-    // 前台焦点本身就在桌面（如 Win+D 显示桌面或点击桌面空白处），直接判定未遮挡
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    unsafe {
+        let n = GetWindowTextW(hwnd, &mut buf);
+        if n <= 0 {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&buf[..n as usize])
+        }
+    }
+}
+
+/// 查找遮挡指定显示器的首个全屏/最大化应用窗口，返回其诊断描述（无遮挡返回 `None`）。
+pub fn find_occluding_window(mon_rect: RECT) -> Option<String> {
+    // 前台焦点本身就在桌面、任务栏或本程序小部件/面板时，不误判为全屏遮挡
     let fg = unsafe { GetForegroundWindow() };
     if !fg.0.is_null() {
         let fg_cls = class_name(fg);
-        if fg_cls == "Progman" || fg_cls == "WorkerW" {
-            return false;
+        if matches!(
+            fg_cls.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        ) || fg_cls.starts_with("DeskFX")
+        {
+            return None;
         }
     }
 
     let mon_w = (mon_rect.right - mon_rect.left).max(1);
     let mon_h = (mon_rect.bottom - mon_rect.top).max(1);
-    let mut occluded = false;
+    let mut hit: Option<String> = None;
     for_each_top_window(|hwnd| unsafe {
         // EnumWindows 按 Z-order 从上到下枚举：一旦扫描到桌面图标层（WorkerW/Progman），
         // 其下方的全屏窗口此时被桌面盖在后面（例如 Win+D 切回桌面），立即停止枚举，不再误判遮挡。
@@ -472,10 +498,16 @@ pub fn is_monitor_occluded(mon_rect: RECT) -> bool {
             return true;
         }
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+        // 忽略工具窗口、鼠标穿透浮层、无激活覆盖层（如截图/显卡/桌面辅助浮层）
+        if (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0)) != 0 {
             return true;
         }
         if is_cloaked(hwnd) || is_shell_or_self_window(hwnd) {
+            return true;
+        }
+        let title = window_title(hwnd);
+        // 忽略无标题的分层透明辅助窗口（如微信/Electron/系统全屏透明占位层）
+        if (ex & WS_EX_LAYERED.0) != 0 && title.is_empty() {
             return true;
         }
         let Some(rect) = window_rect(hwnd) else {
@@ -487,19 +519,29 @@ pub fn is_monitor_occluded(mon_rect: RECT) -> bool {
         {
             return true;
         }
-        if IsZoomed(hwnd).as_bool() {
-            occluded = true;
-            return false;
-        }
+        let zoomed = IsZoomed(hwnd).as_bool();
         let inter_w = (rect.right.min(mon_rect.right) - rect.left.max(mon_rect.left)).max(0);
         let inter_h = (rect.bottom.min(mon_rect.bottom) - rect.top.max(mon_rect.top)).max(0);
-        if inter_w * 100 >= mon_w * 95 && inter_h * 100 >= mon_h * 92 {
-            occluded = true;
+        if zoomed || (inter_w * 100 >= mon_w * 95 && inter_h * 100 >= mon_h * 92) {
+            hit = Some(format!(
+                "cls={} title={:?} zoomed={} ex=0x{:x} size={}x{}",
+                cls,
+                title,
+                zoomed,
+                ex,
+                rect.right - rect.left,
+                rect.bottom - rect.top
+            ));
             return false;
         }
         true
     });
-    occluded
+    hit
+}
+
+/// 检测指定显示器是否被任意可见的全屏或最大化窗口遮挡（不依赖焦点所在屏幕，多屏均可准确省电）。
+pub fn is_monitor_occluded(mon_rect: RECT) -> bool {
+    find_occluding_window(mon_rect).is_some()
 }
 
 /// 查找承载桌面图标层（`SHELLDLL_DefView`）的宿主窗口（用于绑定小部件避免被 `Win+D` 收走）。
@@ -519,41 +561,6 @@ pub fn find_desktop_icons_owner() -> Option<HWND> {
             return Some(owner);
         }
         FindWindowW(w!("Progman"), PCWSTR::null()).ok()
-    }
-}
-
-/// 读取 Windows 内部版本号（如 19045 / 22631），读不到返回 0。
-///
-/// 用来区分 Win10 与 Win11：`DWMWA_WINDOW_CORNER_PREFERENCE` 只有 Win11 才会真正生效，
-/// 而 Win10 上这个调用有时还会返回成功，所以不能靠返回值判断。`build >= 22000` 即 Win11。
-#[allow(dead_code)]
-pub fn windows_build() -> u32 {
-    unsafe {
-        let subkey = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
-        let val_name = wide("CurrentBuildNumber");
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err()
-        {
-            return 0;
-        }
-        let mut buf = [0u16; 32];
-        let mut cb = (buf.len() * 2) as u32;
-        let mut ty = REG_VALUE_TYPE::default();
-        let ok = RegQueryValueExW(
-            hkey,
-            PCWSTR(val_name.as_ptr()),
-            None,
-            Some(&mut ty),
-            Some(buf.as_mut_ptr() as *mut u8),
-            Some(&mut cb),
-        )
-        .is_ok();
-        let _ = RegCloseKey(hkey);
-        if !ok {
-            return 0;
-        }
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        String::from_utf16_lossy(&buf[..len]).trim().parse().unwrap_or(0)
     }
 }
 

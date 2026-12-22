@@ -46,7 +46,7 @@ use crate::wallpaper::WallpaperLayer;
 use crate::web_wallpaper::WebWallpaperManager;
 use crate::widget::WidgetManager;
 
-const TIMER_WEB_MOUSE: usize = 9001;
+const TIMER_WEB_MAINT: usize = 9001;
 const TIMER_DESKTOP_DBLCLK: usize = 9002;
 
 #[derive(Default)]
@@ -149,7 +149,7 @@ fn main() {
         st.manager.raise_backdrops();
         let rects = st.manager.collect_fence_backdrops();
         st.web_wallpaper.sync_fence_backdrops(&rects);
-        update_web_mouse_timer(main_hwnd, st.web_wallpaper.has_active());
+        update_web_maint_timer(main_hwnd, st.web_wallpaper.has_active());
     }
     unsafe {
         SetTimer(main_hwnd, TIMER_DESKTOP_DBLCLK, 50, None);
@@ -254,12 +254,14 @@ fn main() {
     app::save_config();
 }
 
-fn update_web_mouse_timer(hwnd: HWND, active: bool) {
+fn update_web_maint_timer(hwnd: HWND, active: bool) {
     unsafe {
         if active {
-            SetTimer(hwnd, TIMER_WEB_MOUSE, 33, None);
+            // 仅保留低频维护定时器（补齐注入 + 遮挡状态刷新）。
+            // 鼠标位置由后台探针线程通过 WM_MOUSE_TICK 唤醒转发，不占用 WM_TIMER。
+            SetTimer(hwnd, TIMER_WEB_MAINT, 400, None);
         } else {
-            let _ = KillTimer(hwnd, TIMER_WEB_MOUSE);
+            let _ = KillTimer(hwnd, TIMER_WEB_MAINT);
         }
     }
 }
@@ -285,12 +287,18 @@ unsafe extern "system" fn main_wnd_proc(
                 state.manager.raise_backdrops();
                 let rects = state.manager.collect_fence_backdrops();
                 state.web_wallpaper.sync_fence_backdrops(&rects);
-                update_web_mouse_timer(hwnd, state.web_wallpaper.has_active());
+                update_web_maint_timer(hwnd, state.web_wallpaper.has_active());
             }
         }
         return LRESULT(0);
     }
-    if msg == WM_TIMER && wparam.0 == TIMER_WEB_MOUSE {
+    if msg == WM_TIMER && wparam.0 == TIMER_WEB_MAINT {
+        if let Some(state) = app::app_state() {
+            state.web_wallpaper.apply_occlusion();
+        }
+        return LRESULT(0);
+    }
+    if msg == app::WM_MOUSE_TICK {
         if let Some(state) = app::app_state() {
             state.web_wallpaper.tick_mouse();
         }

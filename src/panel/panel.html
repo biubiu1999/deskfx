@@ -57,6 +57,7 @@
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  button, input, select, textarea { font-family: inherit; }
 
   html, body {
     width: 100%;
@@ -66,7 +67,7 @@
   }
 
   body {
-    font-family: "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif;
     color: var(--text-primary);
     padding: 14px;
     user-select: none;
@@ -1147,9 +1148,17 @@
     if (particles.length > 90) particles.splice(0, particles.length - 90);
   }
 
+  let fxLoopId = 0;
+  function ensureFxLoop() {
+    if (!fxLoopId && !document.hidden && document.getElementById("pane-mouse").classList.contains("active")) {
+      fxLoopId = requestAnimationFrame(fxLoop);
+    }
+  }
   function fxLoop() {
+    fxLoopId = 0;
+    if (document.hidden || !document.getElementById("pane-mouse").classList.contains("active")) return;
     frameTick++;
-    if (document.getElementById("pane-mouse").classList.contains("active") && cfg) {
+    if (cfg) {
       fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
       const fx = cfg.wallpaper.mouse_effect;
       const [r, g, b] = hexToRgb(argbToHex(fx.color));
@@ -1185,9 +1194,11 @@
         }
       }
     }
-    requestAnimationFrame(fxLoop);
+    fxLoopId = requestAnimationFrame(fxLoop);
   }
-  requestAnimationFrame(fxLoop);
+  document.addEventListener("visibilitychange", ensureFxLoop);
+  document.querySelectorAll(".nav-item").forEach((el) => el.addEventListener("click", () => setTimeout(ensureFxLoop, 0)));
+  ensureFxLoop();
 
   // Tab 2 任务栏绑定
   bindSeg("tbStyleSeg", (v) => { cfg.taskbar.style = v; renderTaskbar(); commitConfig("已切换任务栏风格"); });

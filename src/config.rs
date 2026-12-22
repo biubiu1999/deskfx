@@ -252,19 +252,6 @@ pub enum WidgetKind {
 }
 
 impl WidgetKind {
-    #[allow(dead_code)]
-    pub const ALL: [WidgetKind; 9] = [
-        WidgetKind::Note,
-        WidgetKind::Folder,
-        WidgetKind::Dirs,
-        WidgetKind::Clock,
-        WidgetKind::AnalogClock,
-        WidgetKind::Calendar,
-        WidgetKind::Monitor,
-        WidgetKind::Todo,
-        WidgetKind::Weather,
-    ];
-
     /// 用于界面显示的中文名称。
     pub fn label(self) -> &'static str {
         match self {

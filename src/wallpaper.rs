@@ -203,7 +203,7 @@ struct CachedVideo {
     height: u32,
     has_frame: bool,
     frame_duration: Duration,
-    last_decode: Instant,
+    next_due: Instant,
 }
 
 impl CachedVideo {
@@ -218,7 +218,7 @@ impl CachedVideo {
             height: 0,
             has_frame: false,
             frame_duration,
-            last_decode: Instant::now() - Duration::from_secs(1),
+            next_due: Instant::now(),
         })
     }
 
@@ -230,14 +230,10 @@ impl CachedVideo {
     }
 
     fn decode_if_due(&mut self, path: &str, fps_cap: u32, speed: f32) -> (bool, Duration) {
-        let interval = self.effective_interval(fps_cap, speed);
-        if self.has_frame {
-            let elapsed = self.last_decode.elapsed();
-            if elapsed < interval {
-                return (false, interval - elapsed);
-            }
+        let now = Instant::now();
+        if self.has_frame && now < self.next_due {
+            return (false, self.next_due - now);
         }
-        self.last_decode = Instant::now();
         if let Some(frame) = self.decoder.decode_next() {
             self.y.clear();
             self.y.extend_from_slice(frame.y);
@@ -247,7 +243,14 @@ impl CachedVideo {
             self.height = frame.height;
             self.frame_duration = frame.duration;
             self.has_frame = true;
-            return (true, self.effective_interval(fps_cap, speed));
+            let next_int = self.effective_interval(fps_cap, speed);
+            let target = self.next_due + next_int;
+            self.next_due = if target + next_int < now {
+                now + next_int
+            } else {
+                target
+            };
+            return (true, self.next_due.saturating_duration_since(Instant::now()));
         }
         // 片尾优先无缝寻址回片头，失败再重新打开
         if self.decoder.rewind().is_err() {
@@ -264,7 +267,9 @@ impl CachedVideo {
             self.height = frame.height;
             self.frame_duration = frame.duration;
             self.has_frame = true;
-            return (true, self.effective_interval(fps_cap, speed));
+            let next_int = self.effective_interval(fps_cap, speed);
+            self.next_due = Instant::now() + next_int;
+            return (true, next_int);
         }
         (false, Duration::from_millis(200))
     }
@@ -760,7 +765,17 @@ fn render_loop(
 
         let elapsed = frame_start.elapsed();
         if elapsed < target_interval {
-            wait_for_change(&state, gen, target_interval - elapsed);
+            let rem = target_interval - elapsed;
+            // Windows 默认 Condvar 休眠粒度约 15.6ms：活跃视频/特效短间隔下避免过度休眠导致掉帧抖动
+            let active_anim = min_video_wait.is_some()
+                || (cfg.mouse_effect.enabled && mouse_fx.is_active());
+            if !active_anim {
+                wait_for_change(&state, gen, rem);
+            } else if rem > Duration::from_millis(16) {
+                wait_for_change(&state, gen, rem - Duration::from_millis(12));
+            } else if rem > Duration::from_millis(2) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }
