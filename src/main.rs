@@ -30,13 +30,15 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetDoubleClickTime, VK_LBUTTON,
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+    RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer,
     PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, HWND_MESSAGE, MSG,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_TIMER, WNDCLASSW,
+    RI_MOUSE_LEFT_BUTTON_DOWN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WM_TIMER, WNDCLASSW,
 };
 
 use crate::panel::SettingsPanel;
@@ -47,11 +49,9 @@ use crate::web_wallpaper::WebWallpaperManager;
 use crate::widget::WidgetManager;
 
 const TIMER_WEB_MAINT: usize = 9001;
-const TIMER_DESKTOP_DBLCLK: usize = 9002;
 
 #[derive(Default)]
 struct DesktopClickTracker {
-    was_down: bool,
     last_blank_click: Option<(Instant, POINT)>,
 }
 
@@ -134,6 +134,21 @@ fn main() {
     };
     app::set_main_hwnd(main_hwnd);
 
+    // 注册鼠标原始输入（INPUTSINK：即使本程序不是前台窗口也能收到按键事件），
+    // 用于事件驱动地识别“双击桌面空白处”。
+    unsafe {
+        let rid = RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x02,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: main_hwnd,
+        };
+        if let Err(e) = RegisterRawInputDevices(&[rid], std::mem::size_of::<RAWINPUTDEVICE>() as u32)
+        {
+            logger::log_warn(&format!("注册鼠标原始输入失败: {e:?}"));
+        }
+    }
+
     // ---- 部件管理器与网页壁纸管理器 ----
     let manager = WidgetManager::new(shared.clone());
     let web_wallpaper = WebWallpaperManager::new();
@@ -150,9 +165,6 @@ fn main() {
         let rects = st.manager.collect_fence_backdrops();
         st.web_wallpaper.sync_fence_backdrops(&rects);
         update_web_maint_timer(main_hwnd, st.web_wallpaper.has_active());
-    }
-    unsafe {
-        SetTimer(main_hwnd, TIMER_DESKTOP_DBLCLK, 50, None);
     }
 
     // ---- 托盘 ----
@@ -238,9 +250,6 @@ fn main() {
 
     // ---- 优雅清理（恢复任务栏默认外观、销毁小部件、停止壁纸线程）----
     logger::log_info("DeskFX 退出");
-    unsafe {
-        let _ = KillTimer(main_hwnd, TIMER_DESKTOP_DBLCLK);
-    }
     if let Some(st) = app::app_state() {
         st.web_wallpaper.shutdown();
         st.manager.shutdown();
@@ -304,27 +313,46 @@ unsafe extern "system" fn main_wnd_proc(
         }
         return LRESULT(0);
     }
-    if msg == WM_TIMER && wparam.0 == TIMER_DESKTOP_DBLCLK {
-        poll_desktop_blank_double_click();
+    if msg == WM_INPUT {
+        handle_raw_input(lparam);
         return LRESULT(0);
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-/// 轻量检测双击桌面空白处（零全局鼠标钩子）：切换桌面图标与小部件一键隐藏/恢复。
-fn poll_desktop_blank_double_click() {
-    let is_down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+/// 事件驱动识别“双击桌面空白处”：读取鼠标原始输入的左键按下事件。
+///
+/// 旧实现用 50ms 定时器轮询 `GetAsyncKeyState(VK_LBUTTON)`，既会漏掉短促点击，
+/// 又会在主线程被阻塞时错过双击时间窗，导致需要双击很多次才能触发。
+fn handle_raw_input(lparam: LPARAM) {
+    let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+    let n = unsafe {
+        GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut std::ffi::c_void),
+            RID_INPUT,
+            Some(&mut raw as *mut _ as *mut std::ffi::c_void),
+            &mut size,
+            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+        )
+    };
+    if n == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE.0 {
+        return;
+    }
+    let flags = unsafe { raw.data.mouse.Anonymous.Anonymous.usButtonFlags };
+    if flags & (RI_MOUSE_LEFT_BUTTON_DOWN as u16) == 0 {
+        return;
+    }
+    toggle_on_desktop_blank_double_click();
+}
+
+fn toggle_on_desktop_blank_double_click() {
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return;
+    }
     let triggered = DESKTOP_CLICK.with(|cell| {
         let mut st = cell.borrow_mut();
-        let rising = is_down && !st.was_down;
-        st.was_down = is_down;
-        if !rising {
-            return false;
-        }
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_err() {
-            return false;
-        }
         if !widget::desktop_icons::is_point_on_desktop_blank(pt) {
             st.last_blank_click = None;
             return false;
@@ -344,18 +372,19 @@ fn poll_desktop_blank_double_click() {
         false
     });
 
-    if triggered {
-        if let Some(state) = app::app_state() {
-            let next_hidden = !state.manager.is_quick_hidden();
-            widget::desktop_icons::set_desktop_icons_visible(!next_hidden);
-            state.manager.set_quick_hidden(next_hidden);
-            let rects = state.manager.collect_fence_backdrops();
-            state.web_wallpaper.sync_fence_backdrops(&rects);
-            logger::log_info(if next_hidden {
-                "双击桌面空白：已快速隐藏桌面图标与小部件"
-            } else {
-                "双击桌面空白：已恢复显示桌面图标与小部件"
-            });
-        }
+    if !triggered {
+        return;
+    }
+    if let Some(state) = app::app_state() {
+        let next_hidden = !state.manager.is_quick_hidden();
+        widget::desktop_icons::set_desktop_icons_visible(!next_hidden);
+        state.manager.set_quick_hidden(next_hidden);
+        let rects = state.manager.collect_fence_backdrops();
+        state.web_wallpaper.sync_fence_backdrops(&rects);
+        logger::log_info(if next_hidden {
+            "双击桌面空白：已快速隐藏桌面图标与小部件"
+        } else {
+            "双击桌面空白：已恢复显示桌面图标与小部件"
+        });
     }
 }

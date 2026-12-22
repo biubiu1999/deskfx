@@ -27,9 +27,7 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetFocus, VK_LBUTTON,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus};
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, SHChangeNotify, SHGetKnownFolderPath, ShellExecuteW,
     FOLDERID_Desktop, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KNOWN_FOLDER_FLAG, SHCNE_ASSOCCHANGED,
@@ -90,9 +88,16 @@ const CMD_HIDE_SELF: usize = 1060;
 const CLSID_THIS_PC: &str = "{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 const CLSID_RECYCLE_BIN: &str = "{645FF040-5081-101B-9F08-00AA002F954E}";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum WidgetEvent {
     Remove(usize),
+    /// 后台图标维护线程完成一轮分组框整理后的回传结果
+    FolderSynced {
+        index: usize,
+        count: usize,
+        names: Vec<String>,
+        base_items: Vec<String>,
+    },
 }
 
 pub type EventQueue = Arc<Mutex<Vec<WidgetEvent>>>;
@@ -241,8 +246,10 @@ impl WidgetWindow {
 
         me.apply_z_order();
         unsafe {
-            let interval = if is_folder { 2000 } else { 1000 };
-            SetTimer(hwnd, TIMER_REDRAW, interval, None);
+            // 分组框的图标整理已移到后台线程，UI 线程不再为它挂周期定时器
+            if !is_folder {
+                SetTimer(hwnd, TIMER_REDRAW, 1000, None);
+            }
         }
         me.render();
         me.sync_visibility();
@@ -1113,44 +1120,37 @@ impl WidgetWindow {
     }
 
     fn on_timer(&mut self) {
-        // 单独隐藏的部件完全跳过周期任务（不排图标、不重绘）
+        // 单独隐藏的部件完全跳过周期任务（不重绘）
         if self.cfg.hidden {
             return;
         }
         match self.cfg.kind {
-            WidgetKind::Note | WidgetKind::Dirs => {}
-            WidgetKind::Folder => {
-                if self.drag.is_some() || self.quick_hidden {
-                    return;
-                }
-                // 左键按下期间不干预，避免在用户拖拽桌面图标中途打断
-                let lbutton_down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
-                if lbutton_down {
-                    return;
-                }
-                if self.cfg.collapsed {
-                    if !self.cfg.items.is_empty() {
-                        desktop_icons::park_items_offscreen(&self.cfg.items);
-                    }
-                    return;
-                }
-                let fences = self.all_fence_rects();
-                let (count, names) = desktop_icons::arrange_items_in_fence(
-                    self.index,
-                    &fences,
-                    kinds::FOLDER_HEADER_H,
-                );
-                let items_changed = names != self.cfg.items;
-                if items_changed {
-                    self.cfg.items = names;
-                    self.persist_self();
-                }
-                if count != self.live_icon_count {
-                    self.live_icon_count = count;
-                    self.render();
-                }
-            }
+            WidgetKind::Folder | WidgetKind::Note | WidgetKind::Dirs => {}
             _ => self.render(),
+        }
+    }
+
+    /// 后台图标维护线程的结果回到 UI 线程后落库并刷新计数；
+    /// 若用户在此期间的编辑/拖动已改动分组内容（`base_items` 不匹配）则丢弃本次结果。
+    pub fn apply_folder_sync(
+        &mut self,
+        count: usize,
+        names: Vec<String>,
+        base_items: &[String],
+    ) {
+        if self.cfg.kind != WidgetKind::Folder || self.is_blanked() || self.cfg.collapsed {
+            return;
+        }
+        if self.cfg.items != base_items {
+            return;
+        }
+        if names != self.cfg.items {
+            self.cfg.items = names;
+            self.persist_self();
+        }
+        if count != self.live_icon_count {
+            self.live_icon_count = count;
+            self.render();
         }
     }
 

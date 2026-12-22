@@ -451,6 +451,162 @@ pub fn arrange_items_in_fence(
     }
 }
 
+/// 后台维护线程调用：一次连接桌面视图，批量整理所有展开分组框内图标，
+/// 并把折叠分组框的图标继续停靠到屏外。返回每个展开分组框的 `(索引, 图标数, 解析名列表)`。
+///
+/// 相比逐个分组框各自连接 Shell COM 扫描全部桌面图标，这里只枚举一次、只读一次位置，
+/// 把跨进程 COM 调用量从「分组数 × 图标数」降为「图标数」。
+pub fn sync_fences_batch(
+    fences: &[(usize, RECT)],
+    collapsed: &[(usize, Vec<String>)],
+    header_h: i32,
+) -> Vec<(usize, usize, Vec<String>)> {
+    let Some((fv, listview)) = connect_desktop_view() else {
+        return Vec::new();
+    };
+    let icon_sz = crate::win::desktop_icon_size();
+    let collapsed_ids: HashSet<usize> = collapsed.iter().map(|(i, _)| *i).collect();
+    let expanded: Vec<(usize, RECT)> = fences
+        .iter()
+        .copied()
+        .filter(|(i, _)| !collapsed_ids.contains(i))
+        .collect();
+
+    unsafe {
+        disable_grid_locks(&fv);
+        let spacing = query_grid_spacing(&fv, icon_sz);
+        let Ok(folder) = fv.GetFolder::<IShellFolder>() else {
+            return Vec::new();
+        };
+        let count = fv.ItemCount(SVGIO_ALLVIEW).unwrap_or(0);
+        let mut items: Vec<(OwnedPidl, POINT, POINT, Option<String>)> =
+            Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            let Ok(pidl) = fv.Item(i) else {
+                continue;
+            };
+            if pidl.is_null() {
+                continue;
+            }
+            let owned = OwnedPidl(pidl);
+            let Ok(client_pt) = fv.GetItemPosition(owned.0 as *const ITEMIDLIST) else {
+                continue;
+            };
+            let mut screen_pt = client_pt;
+            let _ = ClientToScreen(listview, &mut screen_pt);
+            let name = pidl_parsing_name(&folder, owned.0 as *const ITEMIDLIST);
+            items.push((owned, client_pt, screen_pt, name));
+        }
+
+        // 1) 折叠分组：把记录在案的图标停靠到虚拟屏外
+        if !collapsed.is_empty() {
+            let mut targets: HashSet<&str> = HashSet::new();
+            for (_, names) in collapsed {
+                for n in names {
+                    targets.insert(n.as_str());
+                }
+            }
+            if !targets.is_empty() {
+                let monitors = crate::win::enumerate_monitors();
+                let (vx, vy, _, _) = crate::win::virtual_screen_rect_from_monitors(&monitors);
+                let matched: Vec<usize> = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, (_, _, sp, name))| {
+                        let n = name.as_deref()?;
+                        if !targets.contains(n) {
+                            return None;
+                        }
+                        if sp.x < vx - 400 && sp.y < vy - 400 {
+                            return None;
+                        }
+                        Some(idx)
+                    })
+                    .collect();
+                if !matched.is_empty() {
+                    let pidls: Vec<*const ITEMIDLIST> = matched
+                        .iter()
+                        .map(|&i| items[i].0 .0 as *const ITEMIDLIST)
+                        .collect();
+                    let mut pts = Vec::with_capacity(matched.len());
+                    for idx in 0..matched.len() {
+                        let mut pt = POINT {
+                            x: vx - 4800 - (idx as i32 % 16) * 24,
+                            y: vy - 4800 - (idx as i32 / 16) * 24,
+                        };
+                        let _ = ScreenToClient(listview, &mut pt);
+                        pts.push(pt);
+                    }
+                    let _ = fv.SelectAndPositionItems(
+                        pidls.len() as u32,
+                        pidls.as_ptr(),
+                        Some(pts.as_ptr()),
+                        SVSI_POSITIONITEM.0 as u32,
+                    );
+                }
+            }
+        }
+
+        // 2) 展开分组：按唯一归属分拣、按行优先网格排位，仅在位置偏离时写回
+        let mut out = Vec::with_capacity(expanded.len());
+        for &(fence_idx, screen_rect) in &expanded {
+            let mut inside: Vec<usize> = Vec::new();
+            for (idx, (_, _, sp, _)) in items.iter().enumerate() {
+                if owner_fence_for_point(*sp, fences, header_h, icon_sz) == Some(fence_idx) {
+                    inside.push(idx);
+                }
+            }
+            if inside.is_empty() {
+                out.push((fence_idx, 0, Vec::new()));
+                continue;
+            }
+            let row_band = (spacing.y / 2).max(24);
+            inside.sort_by_key(|&i| {
+                let p = items[i].2;
+                ((p.y - screen_rect.top) / row_band, p.x)
+            });
+            let pad_x = FENCE_PAD_X;
+            let pad_top = header_h + FENCE_PAD_TOP;
+            let inner_w = (screen_rect.right - screen_rect.left - pad_x * 2).max(spacing.x);
+            let cols = (inner_w / spacing.x).max(1);
+            let max_x = (screen_rect.right - icon_sz - pad_x).max(screen_rect.left + pad_x);
+            let pidls: Vec<*const ITEMIDLIST> = inside
+                .iter()
+                .map(|&i| items[i].0 .0 as *const ITEMIDLIST)
+                .collect();
+            let mut new_pts = Vec::with_capacity(inside.len());
+            let mut need_apply = false;
+            for (slot, &i) in inside.iter().enumerate() {
+                let col = (slot as i32) % cols;
+                let row = (slot as i32) / cols;
+                let mut pt = POINT {
+                    x: (screen_rect.left + pad_x + col * spacing.x).min(max_x),
+                    y: screen_rect.top + pad_top + row * spacing.y,
+                };
+                let _ = ScreenToClient(listview, &mut pt);
+                if (items[i].1.x - pt.x).abs() > 2 || (items[i].1.y - pt.y).abs() > 2 {
+                    need_apply = true;
+                }
+                new_pts.push(pt);
+            }
+            if need_apply {
+                let _ = fv.SelectAndPositionItems(
+                    pidls.len() as u32,
+                    pidls.as_ptr(),
+                    Some(new_pts.as_ptr()),
+                    SVSI_POSITIONITEM.0 as u32,
+                );
+            }
+            let names: Vec<String> = inside
+                .iter()
+                .filter_map(|&i| items[i].3.clone())
+                .collect();
+            out.push((fence_idx, inside.len(), names));
+        }
+        out
+    }
+}
+
 /// 将指定解析名对应的桌面图标安全停靠到虚拟屏外（分组框卷起时隐藏组内图标）。
 /// 已停靠在屏外的图标不会重复移动，便于定时巡检在刷新桌面后仅把漏回桌面的图标拉回屏外。
 pub fn park_items_offscreen(names: &[String]) -> usize {
