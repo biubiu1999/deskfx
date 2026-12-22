@@ -634,6 +634,7 @@ struct WebSlot {
     mouse_inside: bool,
     left_down: bool,
     occluded: bool,
+    logged_move: bool,
 }
 
 impl Drop for WebSlot {
@@ -691,6 +692,7 @@ pub struct WebWallpaperManager {
     backdrops: Vec<(i32, i32, i32, i32, f32, u32)>,
     mouse_effect: MouseEffectConfig,
     probe: Arc<DesktopProbe>,
+    last_forward: Instant,
 }
 
 impl WebWallpaperManager {
@@ -711,6 +713,7 @@ impl WebWallpaperManager {
             backdrops: Vec::new(),
             mouse_effect: MouseEffectConfig::default(),
             probe,
+            last_forward: Instant::now() - Duration::from_secs(1),
         }
     }
 
@@ -916,6 +919,7 @@ impl WebWallpaperManager {
                     mouse_inside: false,
                     left_down: false,
                     occluded: false,
+                    logged_move: false,
                 },
             );
         }
@@ -1031,12 +1035,16 @@ border-radius:0 0 7px 7px;background:rgba(${{r}},${{g}},${{b}},${{a}});box-sizin
     }
 
     /// 定时向各屏幕的交互网页壁纸转发桌面鼠标坐标（独立追踪每个屏幕）。
+    /// 移动消息合并到约 60Hz 上限，避免高回报率鼠标把渲染进程的消息队列灌满。
     pub fn tick_mouse(&mut self) {
         if self.slots.is_empty() {
             return;
         }
         let cur = cursor_pos();
         let lbtn_down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+        let now = Instant::now();
+        let allow_move = now.duration_since(self.last_forward) >= Duration::from_millis(12);
+        let mut forwarded = false;
         for slot in self.slots.values_mut() {
             let inner = slot.inner.borrow();
             if inner.webview.is_none() {
@@ -1063,11 +1071,19 @@ border-radius:0 0 7px 7px;background:rgba(${{r}},${{g}},${{b}},${{a}});box-sizin
                     inner.post_msg(&format!("u:{lx},{ly}"));
                 }
 
-                if slot.last_cursor != Some((mx, my)) {
+                if slot.last_cursor != Some((mx, my)) && allow_move {
                     slot.last_cursor = Some((mx, my));
                     slot.mouse_inside = true;
+                    if !slot.logged_move {
+                        slot.logged_move = true;
+                        log_info(&format!(
+                            "[WEB-MOUSE] slot={} 开始转发鼠标: screen=({mx},{my}) local=({lx},{ly})",
+                            inner.slot_id
+                        ));
+                    }
                     let buttons = if slot.left_down { 1 } else { 0 };
                     inner.post_msg(&format!("m:{lx},{ly},{buttons}"));
+                    forwarded = true;
                 }
             } else if slot.mouse_inside || slot.left_down {
                 slot.mouse_inside = false;
@@ -1075,6 +1091,9 @@ border-radius:0 0 7px 7px;background:rgba(${{r}},${{g}},${{b}},${{a}});box-sizin
                 slot.last_cursor = None;
                 inner.post_msg("l");
             }
+        }
+        if forwarded {
+            self.last_forward = now;
         }
     }
 

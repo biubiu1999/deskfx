@@ -33,8 +33,15 @@
   // 水面涟漪：WebGL 折射。把壁纸当作水面，按波高场做径向位移，
   // 树影会被波纹推着起伏，再叠波峰高光 / 波谷压暗。
   // WebGL 不可用时退回 canvas2d 版本。
+  //
+  // 性能约束：
+  // - 没有活跃涟漪时完全跳过全屏 WebGL 着色（只保留上一帧静态画面），
+  //   避免 1920×1080 全屏片元着色器持续占用 GPU 进程；
+  // - 2D 层（松针 / 浮尘 / 光标光晕）全部使用预渲染精灵图，
+  //   不再每帧创建路径、渐变或 shadowBlur；主循环限制在约 60fps。
   // ─────────────────────────────────────────────────────────────
   const MAX_RIPPLES = 12;
+  const FRAME_MS = 15;              // 约 60fps 上限
 
   const glCanvas = document.getElementById('gl');
   const canvas = document.getElementById('fx');
@@ -50,18 +57,61 @@
   const LEAF = [183, 217, 168];
   const PINE = [111, 158, 120];
   const NEEDLE = [138, 111, 77];
+  const css = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  const GOLD_CSS = css(GOLD);
+  const LEAF_CSS = css(LEAF);
+  const PINE_CSS = css(PINE);
+  const NEEDLE_CSS = css(NEEDLE);
 
   const mouse = { x: -9999, y: -9999, active: false };
   let needles = [], dust = [], trail = [], ripples = [], followers = [];
 
-  let traveled = 0, lastMove = 0, lastRipple = 0, lastFrame = 0;
+  let traveled = 0, lastMove = 0, lastRipple = 0, lastFrame = 0, lastPaint = 0;
 
   const rand = (a, b) => a + Math.random() * (b - a);
   const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
+  // ── 预渲染精灵图（一次性生成，绘制时只 drawImage） ────────────
+  function makeGlow(size, c0, a0, c1) {
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const g = c.getContext('2d');
+    const h = size / 2;
+    const grd = g.createRadialGradient(h, h, 0, h, h, h);
+    grd.addColorStop(0, rgba(c0, a0));
+    grd.addColorStop(0.45, rgba(c0, a0 * 0.45));
+    grd.addColorStop(1, rgba(c1 || c0, 0));
+    g.fillStyle = grd;
+    g.fillRect(0, 0, size, size);
+    return c;
+  }
+
+  function makeNeedle(color) {
+    const c = document.createElement('canvas');
+    c.width = 24; c.height = 12;
+    const g = c.getContext('2d');
+    g.fillStyle = color;
+    g.beginPath();
+    g.ellipse(12, 6, 11.6, 4.6, 0, 0, Math.PI * 2);
+    g.fill();
+    return c;
+  }
+
+  const SPR = {
+    needleA: makeNeedle(NEEDLE_CSS),
+    needleB: makeNeedle(PINE_CSS),
+    dust: makeGlow(32, GOLD, 1, GOLD),
+    glowGold: makeGlow(64, GOLD, 1, GOLD),
+    glowLeaf: makeGlow(64, LEAF, 1, LEAF),
+    glowWarm: makeGlow(64, WARM, 1, WARM),
+    cursor: makeGlow(320, WARM, 0.16, GOLD),
+  };
+
   // ── WebGL 水面 ───────────────────────────────────────────────
   let gl = null, prog = null, tex = null, uLoc = null, glReady = false;
+  let glPendingClear = true;        // 需要绘制一帧静态底图（首次或涟漪结束时）
   let mapRect = [0, 0, 1, 1];
+  const ripArr = new Float32Array(MAX_RIPPLES * 4);
 
   const VERT = `
     attribute vec2 aPos;
@@ -80,7 +130,7 @@
 
     const float WL  = 13.0;              // 波长(px)：相邻波峰间距
     const float K   = 6.2831853 / WL;
-    const float DISP = 12.0;             // 折射位移强度(px)
+    const float DISP = 14.0;             // 折射位移强度(px)
 
     vec3 sampleBG(vec2 q) {
       vec2 uv = (q - uMap.xy) / uMap.zw;
@@ -165,7 +215,7 @@
       col += vec3(1.0, 0.92, 0.76) * spec * 0.75 * clamp(wet, 0.0, 1.0);
 
       // 迎着光那一侧的水脊泛起一层暖白
-      col += vec3(1.0, 0.95, 0.83) * clamp(rim, 0.0, 1.0) * 0.22;
+      col += vec3(1.0, 0.95, 0.83) * clamp(rim, 0.0, 1.0) * 0.26;
 
       gl_FragColor = vec4(col, 1.0);
     }
@@ -235,6 +285,7 @@
     glCanvas.style.display = 'block';
     bg.style.display = 'none';       // GL 已经接手背景
     sizeGL();
+    glPendingClear = true;
     return true;
   }
 
@@ -248,31 +299,37 @@
     const dw = texW * s, dh = texH * s;
     mapRect = [(W - dw) / 2, (H - dh) / 2, dw, dh];
     gl.viewport(0, 0, W, H);
+    glPendingClear = true;
   }
 
   function drawWater() {
     if (!glReady) return;
-    const arr = new Float32Array(MAX_RIPPLES * 4);
     let active = 0;
-    for (let i = 0; i < ripples.length && i < MAX_RIPPLES; i++) {
-      const rp = ripples[i];
-      const ease = 1 - Math.pow(1 - rp.t, 3);          // 先快后慢地铺开
-      const front = 3 + rp.maxR * ease;
-      // 起振时快速拔高，之后随能量扩散衰减
-      const ramp = Math.min(1, rp.t / 0.12);
-      const amp = rp.amp * ramp * Math.pow(1 - rp.t, 1.5);
-      arr[i * 4] = rp.x;
-      arr[i * 4 + 1] = rp.y;
-      arr[i * 4 + 2] = front;
-      arr[i * 4 + 3] = amp > 0.002 ? amp : 0;
-      if (amp > 0.002) active = 1;
+    for (let i = 0; i < MAX_RIPPLES; i++) {
+      const o = i * 4;
+      if (i < ripples.length) {
+        const rp = ripples[i];
+        const ease = 1 - Math.pow(1 - rp.t, 3);          // 先快后慢地铺开
+        const front = 3 + rp.maxR * ease;
+        // 起振时快速拔高，之后随能量扩散衰减
+        const ramp = Math.min(1, rp.t / 0.12);
+        const amp = rp.amp * ramp * Math.pow(1 - rp.t, 1.5);
+        ripArr[o] = rp.x;
+        ripArr[o + 1] = rp.y;
+        ripArr[o + 2] = front;
+        ripArr[o + 3] = amp > 0.002 ? amp : 0;
+        if (amp > 0.002) active = 1;
+      } else {
+        ripArr[o + 3] = 0;
+      }
     }
     gl.uniform2f(uLoc.res, W, H);
     gl.uniform4f(uLoc.map, mapRect[0], mapRect[1], mapRect[2], mapRect[3]);
-    gl.uniform4fv(uLoc.rip, arr);
+    gl.uniform4fv(uLoc.rip, ripArr);
     gl.uniform1f(uLoc.active, active);
     gl.uniform1f(uLoc.time, performance.now() / 1000);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    glPendingClear = false;
   }
 
   // ── 环境粒子（画在 2D 画布上，叠在水面之上） ────────────────
@@ -284,26 +341,26 @@
     sizeGL();
     initAmbient();
     followers = [
-      { x: W / 2, y: H / 2, ease: 0.06, phase: 0,    color: GOLD, r: 2.6 },
-      { x: W / 2, y: H / 2, ease: 0.09, phase: 2.1,  color: LEAF, r: 2.0 },
-      { x: W / 2, y: H / 2, ease: 0.12, phase: 4.2,  color: WARM, r: 1.6 },
+      { x: W / 2, y: H / 2, ease: 0.06, phase: 0,    spr: SPR.glowGold, r: 9 },
+      { x: W / 2, y: H / 2, ease: 0.09, phase: 2.1,  spr: SPR.glowLeaf, r: 8 },
+      { x: W / 2, y: H / 2, ease: 0.12, phase: 4.2,  spr: SPR.glowWarm, r: 7 },
     ];
   }
 
   function initAmbient() {
     needles = []; dust = [];
-    const nN = Math.round((W * H) / 34000);
+    const nN = Math.round((W * H) / 52000);
     for (let i = 0; i < nN; i++) {
       needles.push({
         x: rand(0, W), y: rand(0, H),
         r: rand(1.5, 3.5), vy: rand(0.2, 0.6),
         sway: rand(0.4, 1.2), phase: rand(0, Math.PI * 2),
         rot: rand(0, Math.PI * 2), vr: rand(-0.02, 0.02),
-        color: Math.random() < 0.5 ? NEEDLE : PINE,
+        spr: Math.random() < 0.5 ? SPR.needleA : SPR.needleB,
         alpha: rand(0.25, 0.5),
       });
     }
-    const nD = Math.round((W * H) / 40000);
+    const nD = Math.round((W * H) / 65000);
     for (let i = 0; i < nD; i++) {
       dust.push({
         x: rand(W * 0.25, W * 0.75), y: rand(H * 0.2, H * 0.9),
@@ -316,7 +373,7 @@
 
   function addTrail(x, y) {
     trail.push({ x, y, life: 1 });
-    if (trail.length > 40) trail.shift();
+    if (trail.length > 36) trail.shift();
   }
 
   // 一滴水落进水面：半径约为旧版的一半
@@ -325,24 +382,34 @@
       x, y,
       t: 0,                          // 0 → 1 走完整个生命周期
       dur: rand(1.6, 2.2),           // 秒
-      maxR: rand(34, 52),            // 旧版 70–110，这里取一半
-      amp: rand(0.85, 1.25),         // 波幅（折射强度）
+      maxR: rand(40, 62),            // 更紧凑的水波
+      amp: rand(1.0, 1.45),          // 波幅（折射强度）
     });
     if (ripples.length > MAX_RIPPLES) ripples.shift();
     lastRipple = now;
   }
 
   function step(now) {
+    requestAnimationFrame(step);
+    // 限制到约 60fps：99Hz 屏上无需每帧重绘整个 2D 画布
+    if (now - lastPaint < FRAME_MS) return;
     const t = now / 1000;
     const dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0.016;
     lastFrame = now;
+    lastPaint = now;
 
     // 推进涟漪
+    const hadRipples = ripples.length > 0;
     for (let i = ripples.length - 1; i >= 0; i--) {
       ripples[i].t += dt / ripples[i].dur;
       if (ripples[i].t >= 1) ripples.splice(i, 1);
     }
-    drawWater();
+    // 只有存在活跃涟漪（或需要重置一帧静态底图）时才触发全屏 WebGL
+    if (ripples.length > 0) {
+      drawWater();
+    } else if (hadRipples || glPendingClear) {
+      drawWater();
+    }
 
     ctx.clearRect(0, 0, W, H);
 
@@ -352,40 +419,32 @@
       f.x += Math.sin(t * f.sway + f.phase) * 0.4;
       f.rot += f.vr;
       if (f.y > H + 5) { f.y = -5; f.x = rand(0, W); }
-      if (f.x < 0) f.x = W; if (f.x > W) f.x = 0;
-      ctx.save();
-      ctx.translate(f.x, f.y);
-      ctx.rotate(f.rot);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, f.r, f.r * 0.4, 0, 0, Math.PI * 2);
-      ctx.fillStyle = rgba(f.color, f.alpha);
-      ctx.fill();
-      ctx.restore();
+      if (f.x < 0) f.x = W; else if (f.x > W) f.x = 0;
+      const c = Math.cos(f.rot), s = Math.sin(f.rot);
+      ctx.setTransform(DPR * c, DPR * s, -DPR * s, DPR * c, DPR * f.x, DPR * f.y);
+      ctx.globalAlpha = f.alpha;
+      ctx.drawImage(f.spr, -f.r, -f.r * 0.4, f.r * 2, f.r * 0.8);
     }
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
     // 光束浮尘
+    ctx.globalAlpha = 1;
     for (const d of dust) {
       d.y += d.vy;
       d.x += Math.sin(t * d.drift + d.phase) * 0.3;
       if (d.y < -5) { d.y = H + 5; d.x = rand(W * 0.25, W * 0.75); }
-      ctx.beginPath();
-      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-      ctx.fillStyle = rgba(GOLD, d.alpha * (0.7 + 0.3 * Math.sin(t + d.phase)));
-      ctx.fill();
+      ctx.globalAlpha = d.alpha * (0.7 + 0.3 * Math.sin(t + d.phase));
+      const sz = d.r * 3;
+      ctx.drawImage(SPR.dust, d.x - sz, d.y - sz, sz * 2, sz * 2);
     }
+    ctx.globalAlpha = 1;
 
     if (mouse.active) {
-      if (now - lastMove > 700 && now - lastRipple > 900) addRipple(mouse.x, mouse.y, now);
+      // 指针静止时也会慢慢滴落涟漪
+      if (now - lastMove > 450 && now - lastRipple > 800) addRipple(mouse.x, mouse.y, now);
 
       // 指针柔光聚斑
-      const g = ctx.createRadialGradient(mouse.x, mouse.y, 0, mouse.x, mouse.y, 150);
-      g.addColorStop(0, rgba(WARM, 0.14));
-      g.addColorStop(0.4, rgba(GOLD, 0.06));
-      g.addColorStop(1, rgba(GOLD, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(mouse.x, mouse.y, 150, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.drawImage(SPR.cursor, mouse.x - 160, mouse.y - 160, 320, 320);
 
       // 光带拖尾
       for (let i = 1; i < trail.length; i++) {
@@ -429,25 +488,28 @@
       f.y += (ty - f.y) * f.ease;
       const ox = Math.cos(t * 1.6 + f.phase) * 7;
       const oy = Math.sin(t * 1.6 + f.phase) * 7;
-      ctx.shadowColor = rgba(f.color, 0.8);
-      ctx.shadowBlur = 10;
-      ctx.beginPath();
-      ctx.arc(f.x + ox, f.y + oy, f.r, 0, Math.PI * 2);
-      ctx.fillStyle = rgba(f.color, 0.85);
-      ctx.fill();
-      ctx.shadowBlur = 0;
+      ctx.globalAlpha = 0.62;
+      ctx.drawImage(f.spr, f.x + ox - f.r, f.y + oy - f.r, f.r * 2, f.r * 2);
     }
-
-    requestAnimationFrame(step);
+    ctx.globalAlpha = 1;
   }
 
   function onMove(x, y) {
+    const now = performance.now();
+    const first = !mouse.active || mouse.x < -9000;
     const px = mouse.x, py = mouse.y;
     mouse.x = x; mouse.y = y; mouse.active = true;
-    lastMove = performance.now();
-    if (px > -9000) {
+    lastMove = now;
+    if (first) {
+      // 鼠标刚进入屏幕：立刻落一滴水，避免“划过没反应”
+      addRipple(x, y, now);
+      traveled = 0;
+    } else {
       traveled += Math.hypot(x - px, y - py);
-      if (traveled > 130) { addRipple(x, y, lastMove); traveled = 0; }
+      if (traveled >= 90 && now - lastRipple >= 140) {
+        addRipple(x, y, now);
+        traveled = 0;
+      }
     }
     addTrail(x, y);
   }
@@ -455,6 +517,8 @@
   window.addEventListener('mousemove', e => onMove(e.clientX, e.clientY));
   window.addEventListener('mouseleave', () => {
     mouse.active = false; mouse.x = -9999; mouse.y = -9999;
+    trail = [];
+    traveled = 0;
   });
   window.addEventListener('touchmove', e => {
     const tt = e.touches[0];
